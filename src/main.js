@@ -1,0 +1,794 @@
+// Map shell: Leaflet wiring and panels. Logic lives in the other modules.
+import { streamDetails } from './streams.js';
+import { parseLatest, parseNormals, parseTrend, flowStatus, nearestGauge } from './gauges.js';
+import { createLandIndex } from './land.js';
+import { createPinStore, PIN_TYPES } from './pins.js';
+import { planArea, createAreaStore } from './offline.js';
+
+const USGS = 'https://api.waterdata.usgs.gov';
+const GEORGIA_BBOX = '-85.7,30.3,-80.7,35.1';
+const REGULATIONS_URL = 'https://www.eregulations.com/georgia/fishing/trout-fishing/';
+const BASEMAPS = {
+  topo: { label: 'Topo', url: 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}' },
+  satellite: { label: 'Satellite', url: 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}' },
+};
+const STATUS_WORDS = { below: 'Below normal', near: 'Near normal', above: 'Above normal', unknown: 'Normal range unknown' };
+const READINGS_MAX_AGE_MS = 15 * 60 * 1000;
+
+// ---------- small helpers ----------
+
+/** @type {import('./pins.js').KeyValueStore} */
+const storage = (() => {
+  try {
+    localStorage.setItem('ga-trout-test', '1');
+    localStorage.removeItem('ga-trout-test');
+    return localStorage;
+  } catch {
+    /** @type {Map<string, string>} */
+    const m = new Map();
+    return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) };
+  }
+})();
+
+/** @param {string} key @param {any} fallback */
+function readJson(key, fallback) {
+  try { return JSON.parse(storage.getItem(key) ?? 'null') ?? fallback; } catch { return fallback; }
+}
+/** @param {string} key @param {any} value */
+function writeJson(key, value) {
+  try { storage.setItem(key, JSON.stringify(value)); } catch { /* storage full or unavailable */ }
+}
+
+/** @param {unknown} s */
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** A feed-supplied address, only if it is a plain web link. @param {unknown} url */
+const webLink = (url) => (typeof url === 'string' && /^https?:\/\//i.test(url.trim()) ? url.trim() : null);
+/** @template {HTMLElement} T @param {string} id @returns {T} */
+const el = (id) => /** @type {T} */ (document.getElementById(id));
+/** @param {string} url */
+const getJson = async (url) => {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${res.status}`);
+  return res.json();
+};
+
+/** @param {string|number|null} when */
+function ago(when) {
+  if (!when) return 'unknown time';
+  const mins = Math.max(0, Math.round((Date.now() - new Date(when).getTime()) / 60000));
+  if (mins < 2) return 'just now';
+  if (mins < 90) return `${mins} min ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 36) return `${hours} h ago`;
+  return `${Math.round(hours / 24)} days ago`;
+}
+/** @param {number} n */
+const fmtFlow = (n) => (n >= 100 ? Math.round(n).toLocaleString() : String(Math.round(n * 10) / 10));
+/** @param {number} bytes */
+const fmtMb = (bytes) => (bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1e5) / 10)} MB` : `${Math.round(bytes / 1e6)} MB`);
+const todayKey = () => {
+  const d = new Date();
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+// ---------- map ----------
+
+const savedView = readJson('ga-trout-view', { lat: 34.75, lon: -84.0, zoom: 9 });
+const layerPrefs = { streams: true, land: true, gauges: true, access: true, pins: true, basemap: 'topo', ...readJson('ga-trout-layers', {}) };
+
+const map = L.map('map', {
+  center: [savedView.lat, savedView.lon], zoom: savedView.zoom, minZoom: 6, maxZoom: 17,
+  maxBounds: [[29.0, -87.5], [36.3, -79.0]], zoomControl: false, attributionControl: true,
+});
+map.attributionControl.setPrefix(false);
+L.control.scale({ imperial: true, metric: false, position: 'bottomleft' }).addTo(map);
+map.on('moveend', () => {
+  const c = map.getCenter();
+  writeJson('ga-trout-view', { lat: c.lat, lon: c.lng, zoom: map.getZoom() });
+});
+
+/** @type {Record<string, L.TileLayer>} */
+const basemapLayers = {};
+for (const [id, b] of Object.entries(BASEMAPS)) {
+  basemapLayers[id] = L.tileLayer(b.url, { maxNativeZoom: 16, maxZoom: 17, crossOrigin: true, attribution: 'Basemap: USGS The National Map' });
+}
+function applyBasemap() {
+  for (const [id, layer] of Object.entries(basemapLayers)) {
+    if (id === layerPrefs.basemap) layer.addTo(map); else layer.remove();
+  }
+}
+applyBasemap();
+
+map.createPane('land').style.zIndex = '350';
+map.createPane('streams').style.zIndex = '420';
+const landRenderer = L.canvas({ pane: 'land' });
+const streamRenderer = L.canvas({ pane: 'streams', tolerance: 12 });
+
+const STREAM_COLORS = { standard: '#0a67c2', special: '#d9480f', 'delayed-harvest': '#8e24aa' };
+const streamWeight = () => (map.getZoom() >= 12 ? 3.5 : map.getZoom() >= 10 ? 2.5 : map.getZoom() >= 9 ? 1.4 : 1);
+
+/** @type {L.GeoJSON|null} */ let streamLayer = null;
+/** @type {L.GeoJSON|null} */ let landLayer = null;
+/** @type {{at: (p: {lat: number, lon: number}) => import('./land.js').LandUnit|null}} */
+let landIndex = { at: () => null };
+const gaugeGroup = L.layerGroup();
+const accessGroup = L.layerGroup();
+const pinGroup = L.layerGroup();
+/** @type {L.Path|null} */ let selectedStream = null;
+
+/** @param {string} id @param {L.Layer|null} layer */
+function showLayer(id, layer) {
+  if (!layer) return;
+  if (/** @type {any} */ (layerPrefs)[id]) layer.addTo(map); else layer.remove();
+}
+
+// ---------- data ----------
+
+/** @type {{id: string, name: string, lat: number, lon: number}[]} */ let gauges = [];
+/** @type {Map<string, L.Marker>} */ const gaugeMarkers = new Map();
+/** @type {Map<string, import('./gauges.js').GaugeReading>} */ let readings = new Map();
+/** @type {number|null} */ let readingsAt = null;
+/** @type {Record<string, Record<string, import('./gauges.js').Normals>>} */ let packedNormals = {};
+/** @type {any[]} */ let accessPoints = [];
+/** @type {{snapshotDate?: string}} */ let meta = {};
+
+/** Gauges whose normals for the whole year came with the snapshot. @type {Set<string>} */ const fullYearNormals = new Set();
+/** @param {string} id @returns {import('./gauges.js').Normals|undefined} */
+const normalsToday = (id) => packedNormals[id]?.[todayKey()];
+
+/** Looks up today's normals for a gauge outside the packed set. @param {string} id */
+async function fetchNormalsToday(id) {
+  const day = todayKey();
+  if (packedNormals[id]?.[day] || fullYearNormals.has(id)) return normalsToday(id);
+  const res = await getJson(`${USGS}/statistics/v0/observationNormals?monitoring_location_id=${id}&parameter_code=00060&start_date=${day}&end_date=${day}&computation_type=percentile`);
+  packedNormals[id] = { ...packedNormals[id], ...parseNormals(res) };
+  return normalsToday(id);
+}
+
+function restoreCachedReadings() {
+  const cached = readJson('ga-trout-readings', null);
+  if (!cached?.r) return;
+  readings = new Map(cached.r.map((/** @type {any[]} */ r) => [r[0], { id: r[0], lat: r[1], lon: r[2], flowCfs: r[3], heightFt: r[4], waterTempF: r[5], time: r[6] }]));
+  readingsAt = cached.t;
+}
+
+let loadingReadings = false;
+let readingsTried = false;
+async function loadReadings() {
+  if (loadingReadings) return;
+  loadingReadings = true;
+  try {
+    const res = await getJson(`${USGS}/ogcapi/v0/collections/latest-continuous/items?bbox=${GEORGIA_BBOX}&parameter_code=00060,00065,00010&limit=10000&properties=monitoring_location_id,parameter_code,time,value&f=json`);
+    const fresh = parseLatest(res);
+    if (fresh.size) {
+      readings = fresh;
+      readingsAt = Date.now();
+      writeJson('ga-trout-readings', { t: readingsAt, r: [...fresh.values()].map((r) => [r.id, r.lat, r.lon, r.flowCfs, r.heightFt, r.waterTempF, r.time]) });
+    }
+  } catch { /* offline or USGS unavailable: keep the last readings */ }
+  loadingReadings = false;
+  readingsTried = true;
+  paintGauges();
+  updateStatus();
+}
+
+function updateStatus() {
+  const chip = el('status');
+  const stale = readingsAt === null || Date.now() - readingsAt > 2 * READINGS_MAX_AGE_MS;
+  if (!navigator.onLine) {
+    chip.textContent = readingsAt ? `Offline · gauge readings from ${ago(readingsAt)}` : 'Offline · no gauge readings saved';
+    chip.hidden = false;
+  } else if (stale && readingsTried) {
+    chip.textContent = readingsAt ? `Gauge readings from ${ago(readingsAt)}` : 'Gauge readings unavailable';
+    chip.hidden = false;
+  } else {
+    chip.hidden = true;
+  }
+}
+
+function paintGauges() {
+  for (const g of gauges) {
+    const status = flowStatus(readings.get(g.id)?.flowCfs, normalsToday(g.id));
+    const marker = gaugeMarkers.get(g.id);
+    marker?.setIcon(L.divIcon({ className: '', html: `<div class="gauge-icon ${status}"></div>`, iconSize: [18, 18], iconAnchor: [9, 9] }));
+  }
+}
+
+function buildGauges() {
+  gaugeGroup.clearLayers();
+  gaugeMarkers.clear();
+  for (const g of gauges) {
+    const marker = L.marker([g.lat, g.lon], { title: g.name, keyboard: false, icon: L.divIcon({ className: '', html: '<div class="gauge-icon"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) });
+    marker.on('click', () => showGauge(g));
+    gaugeMarkers.set(g.id, marker);
+    marker.addTo(gaugeGroup);
+  }
+  paintGauges();
+}
+
+const ACCESS_LETTERS = { ramp: 'R', accessible: 'A', 'wma-parking': 'P' };
+function drawAccess() {
+  accessGroup.clearLayers();
+  if (!layerPrefs.access || map.getZoom() < 11) return;
+  const b = map.getBounds().pad(0.2);
+  for (const f of accessPoints) {
+    const [lon, lat] = f.geometry.coordinates;
+    if (!b.contains([lat, lon])) continue;
+    const kind = /** @type {keyof typeof ACCESS_LETTERS} */ (f.properties.kind);
+    const marker = L.marker([lat, lon], { keyboard: false, icon: L.divIcon({ className: '', html: `<div class="access-icon">${ACCESS_LETTERS[kind] ?? '?'}</div>`, iconSize: [20, 20], iconAnchor: [10, 10] }) });
+    marker.on('click', () => showAccess(f.properties, { lat, lon }));
+    marker.addTo(accessGroup);
+  }
+}
+map.on('moveend', drawAccess);
+map.on('zoomend', () => {
+  streamLayer?.setStyle({ weight: streamWeight() });
+  selectedStream?.setStyle({ weight: streamWeight() + 4 });
+});
+
+async function loadSnapshot() {
+  const [streams, land, access, gaugeList, metaJson] = await Promise.all([
+    getJson('data/trout-streams.geojson'), getJson('data/land.geojson'), getJson('data/access.geojson'),
+    getJson('data/gauges.json'), getJson('data/meta.json').catch(() => ({})),
+  ]);
+  meta = metaJson;
+
+  landIndex = createLandIndex(land);
+  landLayer = L.geoJSON(land, {
+    pane: 'land', interactive: false,
+    style: (f) => {
+      const forest = /forest service/i.test(f?.properties?.MANAGING_A ?? '');
+      return { renderer: landRenderer, color: forest ? '#5d7d2e' : '#2e7d32', weight: 1, fillColor: forest ? '#78962f' : '#2e7d32', fillOpacity: 0.22 };
+    },
+  });
+  showLayer('land', landLayer);
+
+  // Draw ordinary streams first so special-regulation water sits on top.
+  const order = { standard: 0, special: 1, 'delayed-harvest': 2 };
+  for (const f of streams.features) f.properties.kind = streamDetails(f.properties).kind;
+  streams.features.sort((/** @type {any} */ a, /** @type {any} */ b) => order[/** @type {keyof typeof order} */ (a.properties.kind)] - order[/** @type {keyof typeof order} */ (b.properties.kind)]);
+  streamLayer = L.geoJSON(streams, {
+    pane: 'streams', bubblingMouseEvents: false,
+    style: (f) => ({ renderer: streamRenderer, color: STREAM_COLORS[/** @type {keyof typeof STREAM_COLORS} */ (f?.properties.kind)], weight: streamWeight(), opacity: 0.95 }),
+    onEachFeature: (f, layer) => layer.on('click', (/** @type {any} */ e) => {
+      if (pinMode) return;
+      selectStream(/** @type {L.Path} */ (layer));
+      showStream(f.properties, { lat: e.latlng.lat, lon: e.latlng.lng });
+    }),
+  });
+  showLayer('streams', streamLayer);
+
+  accessPoints = access.features.filter((/** @type {any} */ f) => f.geometry);
+  showLayer('access', accessGroup);
+  drawAccess();
+
+  gauges = gaugeList;
+  buildGauges();
+  showLayer('gauges', gaugeGroup);
+
+  getJson('data/normals.json').then((n) => { for (const id of Object.keys(n)) fullYearNormals.add(id); packedNormals = { ...packedNormals, ...n }; paintGauges(); }).catch(() => {});
+}
+
+/** @param {L.Path|null} layer */
+function selectStream(layer) {
+  selectedStream?.setStyle({ weight: streamWeight() });
+  selectedStream = layer;
+  layer?.setStyle({ weight: streamWeight() + 4 });
+  layer?.bringToFront();
+}
+
+// ---------- sheet ----------
+
+const sheet = el('sheet');
+const sheetBody = el('sheet-body');
+/** Changes every time the sheet's content changes, so slow work can tell it has been replaced. */
+let sheetToken = 0;
+/** @param {string} html @returns {HTMLElement} */
+function openSheet(html) {
+  // A fresh wrapper each time, so listeners on the old content go away with it.
+  const content = document.createElement('div');
+  content.innerHTML = html;
+  sheetBody.replaceChildren(content);
+  sheetToken++;
+  sheet.hidden = false;
+  sheet.scrollTop = 0;
+  return content;
+}
+/** Slides the map so a tapped spot is not hidden behind the open sheet. @param {{lat: number, lon: number}} point */
+function reveal(point) {
+  const visible = map.getSize().y - sheet.offsetHeight;
+  const y = map.latLngToContainerPoint([point.lat, point.lon]).y;
+  if (visible > 80 && y > visible - 40) map.panBy([0, y - visible / 2], { animate: true });
+}
+function closeSheet() {
+  sheet.hidden = true;
+  sheetToken++;
+  sheetBody.innerHTML = '';
+  selectStream(null);
+}
+el('sheet-close').addEventListener('click', closeSheet);
+
+const notice = `<p class="notice">Boundaries and regulations here are a guide from public data and may be out of date or inexact. Check the <a href="${REGULATIONS_URL}" target="_blank" rel="noopener">current Georgia trout regulations</a> before you fish.</p>`;
+
+/** @param {import('./land.js').LandUnit|null} unit */
+function landHtml(unit) {
+  if (!unit) return '<div class="badges"><span class="badge private">Not on mapped public land</span></div><p class="small">This spot is outside the National Forest and DNR lands in the app. It may be private; ask permission before crossing.</p>';
+  return `<div class="badges"><span class="badge public">Public land</span></div><p><b>${esc(unit.name)}</b><br><span class="sub">${esc(unit.type)} · ${esc(unit.manager)}</span></p>`;
+}
+
+/** @param {{id: string, name: string, lat: number, lon: number}} g */
+function gaugeSummaryHtml(g) {
+  const r = readings.get(g.id);
+  const status = flowStatus(r?.flowCfs, normalsToday(g.id));
+  const flow = r?.flowCfs != null ? `${fmtFlow(r.flowCfs)} cfs` : 'No flow reading';
+  return `<b>${esc(g.name)}</b><br><span>${flow}</span> <span class="badge ${status}">${STATUS_WORDS[status]}</span><br><span class="small">${r?.time ? `Measured ${ago(r.time)}` : 'No recent reading'}</span>`;
+}
+
+/** @param {Record<string, any>} props @param {{lat: number, lon: number}} point */
+function showStream(props, point) {
+  const d = streamDetails(props);
+  const near = nearestGauge(point, gauges);
+  const badges = [
+    '<span class="badge">Designated trout stream</span>',
+    d.delayedHarvest ? '<span class="badge dh">Delayed harvest</span>' : '',
+    d.specialRegulation ? '<span class="badge special">Special regulations</span>' : '',
+    d.heavilyStocked ? '<span class="badge stocked">Heavily stocked</span>' : '',
+  ].join('');
+  const reg = d.regulationText
+    ? `<div class="reg">${esc(d.regulationText)}</div>`
+    : d.specialRegulation
+      ? `<div class="reg">Special rules apply on this water; DNR's map gives no wording for it.</div>`
+      : '<p class="small">No special regulation listed. General trout rules apply.</p>';
+  const regLink = webLink(d.regulationLink);
+  openSheet(`
+    <h2>${esc(d.name)}</h2>
+    <p class="sub">${d.basin ? `${esc(d.basin)} basin` : 'Georgia DNR trout stream'}</p>
+    <div class="badges">${badges}</div>
+    <h3>Regulation</h3>${reg}${regLink ? `<p class="small"><a href="${esc(regLink)}" target="_blank" rel="noopener">Full rules in the Georgia regulations</a> (needs a connection)</p>` : ''}
+    <h3>Land at this spot</h3>${landHtml(landIndex.at(point))}
+    <h3>Nearest gauge</h3>
+    ${near ? `<button type="button" class="card" id="open-gauge">${gaugeSummaryHtml(near.gauge)}<br><span class="small">${(near.km * 0.621371).toFixed(1)} mi away in a straight line; it may be on a different stream.</span></button>` : '<p class="small">No USGS gauge within 15 miles.</p>'}
+    <div class="row"><button type="button" class="plain" id="pin-this">Drop a pin here</button></div>
+    ${notice}`);
+  reveal(point);
+  if (near) el('open-gauge').addEventListener('click', () => { map.panTo([near.gauge.lat, near.gauge.lon]); showGauge(near.gauge); });
+  el('pin-this').addEventListener('click', () => showPinForm(point));
+}
+
+/** @param {import('./land.js').LandUnit} unit */
+function showLand(unit) {
+  openSheet(`
+    <h2>${esc(unit.name)}</h2>
+    <p class="sub">${esc(unit.type)} · ${esc(unit.manager)}</p>
+    <div class="badges"><span class="badge public">Public land</span></div>
+    ${webLink(unit.link) ? `<p><a href="${esc(webLink(unit.link))}" target="_blank" rel="noopener">Manager's page for this land</a></p>` : ''}
+    ${notice}`);
+}
+
+/**
+ * @param {{date: string, flowCfs: number}[]} trend
+ * @param {number|null} current
+ * @param {import('./gauges.js').Normals|undefined} normals
+ */
+function trendSvg(trend, current, normals) {
+  const points = trend.slice(-7).map((t) => ({ label: t.date.slice(5), v: t.flowCfs }));
+  if (current !== null) points.push({ label: 'now', v: current });
+  if (points.length < 2) return '<p class="small">No trend available.</p>';
+  const W = 320, H = 90, padX = 6, top = 8, bottom = 18;
+  const values = points.map((p) => p.v);
+  const lo = Math.min(...values, normals ? normals[0] : Infinity);
+  const hi = Math.max(...values, normals ? normals[2] : -Infinity);
+  const span = hi - lo || 1;
+  /** @param {number} v */
+  const y = (v) => top + (H - top - bottom) * (1 - (v - lo) / span);
+  /** @param {number} i */
+  const x = (i) => padX + ((W - 2 * padX) * i) / (points.length - 1);
+  const line = points.map((p, i) => `${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ');
+  const band = normals ? `<rect x="${padX}" y="${y(normals[2]).toFixed(1)}" width="${W - 2 * padX}" height="${Math.max(1, y(normals[0]) - y(normals[2])).toFixed(1)}" fill="#2e8b57" opacity=".18"/>` : '';
+  const last = points.length - 1;
+  return `<svg class="trend" viewBox="0 0 ${W} ${H}" role="img" aria-label="Flow over the last week">${band}
+    <polyline points="${line}" fill="none" stroke="#0b6e8a" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="${x(last).toFixed(1)}" cy="${y(points[last].v).toFixed(1)}" r="4" fill="#0b6e8a"/>
+    <text x="${padX}" y="${H - 4}" font-size="11" fill="#5d6a63">${esc(points[0].label)}</text>
+    <text x="${W - padX}" y="${H - 4}" font-size="11" fill="#5d6a63" text-anchor="end">${esc(points[last].label)}</text></svg>
+    <p class="small">Daily average flow, low ${fmtFlow(Math.min(...values))} to high ${fmtFlow(Math.max(...values))} cfs.${normals ? ' Green band is the normal range for today.' : ''}</p>`;
+}
+
+/** @param {{id: string, name: string, lat: number, lon: number}} g */
+async function showGauge(g) {
+  /** @param {string} trendHtml */
+  const render = (trendHtml) => {
+    const r = readings.get(g.id);
+    const normals = normalsToday(g.id);
+    const status = flowStatus(r?.flowCfs, normals);
+    /** @param {number|null|undefined} v @param {string} unit */
+    const cell = (v, unit) => `<div class="reading"><b>${v != null ? (unit === 'cfs' ? fmtFlow(v) : v) : '—'}</b><span>${unit}</span></div>`;
+    openSheet(`
+      <h2>${esc(g.name)}</h2>
+      <p class="sub">USGS stream gauge ${esc(g.id.replace('USGS-', ''))}</p>
+      <div class="badges"><span class="badge ${status}">${STATUS_WORDS[status]}</span></div>
+      <div class="readings">${cell(r?.flowCfs, 'cfs')}${cell(r?.heightFt, 'ft gauge height')}${cell(r?.waterTempF, '°F water')}</div>
+      <p class="small">${r?.time ? `Measured ${ago(r.time)}` : 'No recent reading from this gauge'}${r?.waterTempF == null ? ' · this gauge does not report water temperature' : ''}</p>
+      ${normals ? `<p class="small">Normal for today is ${fmtFlow(normals[0])} to ${fmtFlow(normals[2])} cfs (middle half of past years); the median is ${fmtFlow(normals[1])}.</p>` : '<p class="small">USGS has no normal range for this gauge and date.</p>'}
+      <h3>Last 7 days</h3>${trendHtml}
+      <p><a href="https://waterdata.usgs.gov/monitoring-location/${esc(g.id)}/" target="_blank" rel="noopener">Open this gauge at USGS</a></p>
+      <p class="notice">Readings are provisional USGS data.</p>`);
+  };
+  render('<p class="small">Loading trend…</p>');
+  reveal(g);
+  const mine = sheetToken;
+  const [trend] = await Promise.all([
+    getJson(`${USGS}/ogcapi/v0/collections/daily/items?monitoring_location_id=${g.id}&parameter_code=00060&statistic_id=00003&time=P9D&properties=time,value&f=json`).then(parseTrend).catch(() => null),
+    fetchNormalsToday(g.id).catch(() => undefined),
+  ]);
+  paintGauges();
+  if (sheetToken !== mine) return; // another panel was opened meanwhile
+  render(trend ? trendSvg(trend, readings.get(g.id)?.flowCfs ?? null, normalsToday(g.id)) : '<p class="small">Trend needs a connection.</p>');
+}
+
+/** @param {Record<string, any>} p @param {{lat: number, lon: number}} point */
+function showAccess(p, point) {
+  const yn = (/** @type {any} */ v) => (v === 'Y' ? 'Yes' : v === 'N' ? 'No' : 'Unknown');
+  const directions = `<p><a href="https://maps.apple.com/?daddr=${point.lat},${point.lon}" target="_blank" rel="noopener">Directions in Maps</a></p>`;
+  let html;
+  if (p.kind === 'ramp') {
+    html = `<h2>${esc(p.Name || 'Boat ramp')}</h2><p class="sub">Boat ramp · ${esc(p.Waterbody || '')}${p.County ? ` · ${esc(p.County)} County` : ''}</p>
+      <div class="card">Ramp: ${esc(p.RampType || 'Unknown')}<br>Fee: ${yn(p.Fee)} · Parking: ${yn(p.Parking)}<br>Bank fishing: ${yn(p.BankFish)} · Canoe access: ${yn(p.CanoeAcc)}${p.Status ? `<br>Status: ${esc(p.Status)}` : ''}</div>`;
+  } else if (p.kind === 'accessible') {
+    html = `<h2>${esc(p.Location || 'Accessible fishing site')}</h2><p class="sub">Accessible trout fishing site${p.Type ? ` · ${esc(p.Type)}` : ''}</p>${p.Directions ? `<div class="card">${esc(p.Directions)}</div>` : ''}`;
+  } else {
+    html = `<h2>${esc(p.Name || 'Parking area')}</h2><p class="sub">WMA parking · ${esc(p.PropName || '')}</p>${p.Surface || p.Comments ? `<div class="card">${esc([p.Surface, p.Comments].filter(Boolean).join(' · '))}</div>` : ''}`;
+  }
+  openSheet(`${html}${directions}<h3>Land at this spot</h3>${landHtml(landIndex.at(point))}<p class="notice">Access points come from Georgia DNR and may be closed or changed.</p>`);
+  reveal(point);
+}
+
+map.on('click', (e) => {
+  if (pinMode) return;
+  const unit = landIndex.at({ lat: e.latlng.lat, lon: e.latlng.lng });
+  if (unit) { selectStream(null); showLand(unit); reveal({ lat: e.latlng.lat, lon: e.latlng.lng }); } else closeSheet();
+});
+
+// ---------- pins ----------
+
+const pins = createPinStore(storage);
+let pinMode = false;
+
+function drawPins() {
+  pinGroup.clearLayers();
+  for (const pin of pins.list()) {
+    const type = PIN_TYPES.find((t) => t.id === pin.type) ?? PIN_TYPES[4];
+    const marker = L.marker([pin.lat, pin.lon], { keyboard: false, icon: L.divIcon({ className: '', html: `<div class="pin-icon" style="background:${type.color}"></div>`, iconSize: [26, 26], iconAnchor: [13, 26] }) });
+    marker.on('click', () => showPin(pin.id));
+    marker.addTo(pinGroup);
+  }
+}
+
+/** @param {import('./pins.js').PinType} selected */
+const typeButtons = (selected) => `<div class="types" id="pin-types">${PIN_TYPES.map((t) => `<button type="button" data-type="${t.id}" class="${t.id === selected ? 'on' : ''}">${esc(t.label)}</button>`).join('')}</div>`;
+function wireTypeButtons() {
+  el('pin-types').addEventListener('click', (e) => {
+    const b = /** @type {HTMLElement} */ (e.target).closest('button');
+    if (!b) return;
+    for (const other of el('pin-types').querySelectorAll('button')) other.classList.toggle('on', other === b);
+  });
+}
+const chosenType = () => /** @type {import('./pins.js').PinType} */ (/** @type {HTMLElement|null} */ (el('pin-types').querySelector('button.on'))?.dataset.type ?? 'other');
+
+/** @param {{lat: number, lon: number}} point */
+function showPinForm(point) {
+  openSheet(`<h2>New pin</h2><p class="sub">${point.lat.toFixed(5)}, ${point.lon.toFixed(5)}</p>
+    <h3>Type</h3>${typeButtons('good-water')}
+    <h3>Note</h3><textarea id="pin-note" placeholder="What is here?"></textarea>
+    <div class="row"><button type="button" class="primary" id="pin-save">Save pin</button></div>
+    <p class="small">Pins stay on this phone only. Back them up from the menu.</p>`);
+  wireTypeButtons();
+  el('pin-save').addEventListener('click', () => {
+    let pin;
+    try {
+      pin = pins.add({ lat: point.lat, lon: point.lon, type: chosenType(), note: /** @type {HTMLTextAreaElement} */ (el('pin-note')).value.trim() });
+    } catch {
+      return flash('Could not save the pin: this phone\'s storage for the app is full.');
+    }
+    drawPins();
+    showPin(pin.id);
+  });
+}
+
+/** @param {string} id */
+function showPin(id) {
+  const pin = pins.list().find((p) => p.id === id);
+  if (!pin) return closeSheet();
+  const type = PIN_TYPES.find((t) => t.id === pin.type) ?? PIN_TYPES[4];
+  openSheet(`<h2>${esc(type.label)}</h2><p class="sub">Pinned ${new Date(pin.date).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })} · ${pin.lat.toFixed(5)}, ${pin.lon.toFixed(5)}</p>
+    <h3>Type</h3>${typeButtons(pin.type)}
+    <h3>Note</h3><textarea id="pin-note">${esc(pin.note)}</textarea>
+    <div class="row"><button type="button" class="primary" id="pin-save">Save changes</button><button type="button" class="danger plain" id="pin-delete">Delete</button></div>
+    <p><a href="https://maps.apple.com/?daddr=${pin.lat},${pin.lon}" target="_blank" rel="noopener">Directions in Maps</a></p>
+    <h3>Land at this spot</h3>${landHtml(landIndex.at(pin))}`);
+  reveal(pin);
+  wireTypeButtons();
+  el('pin-save').addEventListener('click', () => {
+    pins.update(id, { type: chosenType(), note: /** @type {HTMLTextAreaElement} */ (el('pin-note')).value.trim() });
+    drawPins();
+    closeSheet();
+  });
+  const del = el('pin-delete');
+  del.addEventListener('click', () => {
+    if (del.dataset.armed) { pins.remove(id); drawPins(); closeSheet(); } else { del.dataset.armed = '1'; del.textContent = 'Tap again to delete'; }
+  });
+}
+
+/** @param {boolean} on */
+function setPinMode(on) {
+  pinMode = on;
+  el('crosshair').hidden = !on;
+  el('pin-bar').hidden = !on;
+  el('btn-pin').classList.toggle('on', on);
+  if (on) closeSheet();
+}
+el('btn-pin').addEventListener('click', () => setPinMode(!pinMode));
+el('pin-cancel').addEventListener('click', () => setPinMode(false));
+el('pin-here').addEventListener('click', () => {
+  const c = map.getCenter();
+  setPinMode(false);
+  showPinForm({ lat: c.lat, lon: c.lng });
+});
+
+async function backupPins() {
+  const name = `ga-trout-pins-${new Date().toISOString().slice(0, 10)}.json`;
+  const file = new File([pins.backup()], name, { type: 'application/json' });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'Georgia Trout Map pins' }); return; } catch (e) { if (/** @type {Error} */ (e).name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+el('restore-file').addEventListener('change', async (e) => {
+  const input = /** @type {HTMLInputElement} */ (e.target);
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  let message;
+  try {
+    const added = pins.restore(await file.text());
+    drawPins();
+    message = added ? `Restored ${added} pin${added === 1 ? '' : 's'}.` : 'Every pin in that backup is already on this phone.';
+  } catch (err) {
+    message = /** @type {Error} */ (err).message;
+  }
+  showMenu(message);
+});
+
+// ---------- GPS ----------
+
+/** @type {number|null} */ let watchId = null;
+let following = false;
+/** @type {L.Marker|null} */ let meMarker = null;
+/** @type {L.Circle|null} */ let meCircle = null;
+
+function stopGps() {
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+  following = false;
+  meMarker?.remove(); meCircle?.remove();
+  meMarker = meCircle = null;
+  el('btn-locate').classList.remove('on');
+}
+/** @param {string} text */
+function flash(text) {
+  const chip = el('status');
+  chip.textContent = text;
+  chip.hidden = false;
+  setTimeout(updateStatus, 5000);
+}
+el('btn-locate').addEventListener('click', () => {
+  if (watchId !== null && following) return stopGps();
+  if (watchId !== null) { following = true; el('btn-locate').classList.add('on'); if (meMarker) map.setView(meMarker.getLatLng(), Math.max(map.getZoom(), 14)); return; }
+  if (!navigator.geolocation) return flash('This device has no location service.');
+  following = true;
+  el('btn-locate').classList.add('on');
+  watchId = navigator.geolocation.watchPosition((pos) => {
+    const at = L.latLng(pos.coords.latitude, pos.coords.longitude);
+    if (!meMarker) {
+      meCircle = L.circle(at, { radius: pos.coords.accuracy, color: '#1a73e8', weight: 1, fillOpacity: 0.12, interactive: false }).addTo(map);
+      meMarker = L.marker(at, { interactive: false, keyboard: false, zIndexOffset: 1000, icon: L.divIcon({ className: '', html: '<div class="me-icon"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) }).addTo(map);
+      map.setView(at, Math.max(map.getZoom(), 14));
+    } else {
+      meMarker.setLatLng(at);
+      meCircle?.setLatLng(at).setRadius(pos.coords.accuracy);
+      if (following) map.panTo(at);
+    }
+  }, (err) => {
+    // Only a refusal ends tracking; a weak signal under trees keeps the last position and keeps trying.
+    if (err.code === 1) { stopGps(); flash('Location is blocked. Allow it for this app in Settings.'); }
+    else flash(meMarker ? 'GPS signal lost. Showing your last position.' : 'Still looking for a GPS signal…');
+  }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
+});
+map.on('dragstart', () => {
+  if (!following) return;
+  following = false;
+  el('btn-locate').classList.remove('on');
+});
+
+// ---------- layers panel ----------
+
+function showLayers() {
+  /** @param {string} id @param {string} label */
+  const check = (id, label) => `<label class="check"><input type="checkbox" data-layer="${id}" ${/** @type {any} */ (layerPrefs)[id] ? 'checked' : ''}>${label}</label>`;
+  const content = openSheet(`<h2>Layers</h2>
+    <div class="types" id="basemaps">${Object.entries(BASEMAPS).map(([id, b]) => `<button type="button" data-basemap="${id}" class="${layerPrefs.basemap === id ? 'on' : ''}">${b.label}</button>`).join('')}</div>
+    ${check('streams', 'Trout streams')}${check('land', 'Public land')}${check('gauges', 'Stream gauges')}${check('access', 'Access points (zoom in to see)')}${check('pins', 'My pins')}
+    <h3>Key</h3>
+    <p><span class="key"></span>Designated trout stream</p>
+    <p><span class="key special"></span>Special regulations</p>
+    <p><span class="key dh"></span>Delayed harvest</p>
+    <p><span class="key forest"></span>National Forest</p>
+    <p><span class="key land"></span>DNR land: WMAs, state parks and others</p>
+    <p><span class="dot" style="background:var(--below)"></span>Gauge below normal</p>
+    <p><span class="dot" style="background:var(--near)"></span>Gauge near normal</p>
+    <p><span class="dot" style="background:var(--above)"></span>Gauge above normal</p>
+    <p><span class="dot" style="background:var(--unknown)"></span>Gauge with no normal range or reading</p>
+    <p class="small">Access points: R boat ramp, A accessible fishing site, P WMA parking.</p>`);
+  content.addEventListener('change', (e) => {
+    const input = /** @type {HTMLInputElement} */ (e.target);
+    const id = input.dataset.layer;
+    if (!id) return;
+    /** @type {any} */ (layerPrefs)[id] = input.checked;
+    writeJson('ga-trout-layers', layerPrefs);
+    applyLayers();
+  });
+  el('basemaps').addEventListener('click', (e) => {
+    const b = /** @type {HTMLElement} */ (e.target).closest('button');
+    if (!b?.dataset.basemap) return;
+    layerPrefs.basemap = b.dataset.basemap;
+    writeJson('ga-trout-layers', layerPrefs);
+    applyBasemap();
+    for (const other of el('basemaps').querySelectorAll('button')) other.classList.toggle('on', other === b);
+  });
+}
+function applyLayers() {
+  showLayer('streams', streamLayer);
+  showLayer('land', landLayer);
+  showLayer('gauges', gaugeGroup);
+  showLayer('access', accessGroup);
+  showLayer('pins', pinGroup);
+  drawAccess();
+}
+el('btn-layers').addEventListener('click', showLayers);
+
+// ---------- saved areas and menu ----------
+
+const areas = createAreaStore(storage);
+const canSaveOffline = 'caches' in window;
+
+/** @param {string} template @param {{z: number, x: number, y: number}} t */
+const tileUrl = (template, t) => template.replace('{z}', String(t.z)).replace('{x}', String(t.x)).replace('{y}', String(t.y));
+
+function showSaveArea() {
+  const b = map.getBounds();
+  const bounds = { south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() };
+  const plan = planArea(bounds, map.getZoom());
+  const basemapId = layerPrefs.basemap in BASEMAPS ? layerPrefs.basemap : 'topo';
+  const basemap = BASEMAPS[/** @type {keyof typeof BASEMAPS} */ (basemapId)];
+  if (!canSaveOffline) return openSheet('<h2>Save this area</h2><p>This browser cannot store maps offline. Open the app from its https address and add it to your Home Screen.</p>');
+  if (!plan.ok) return openSheet('<h2>Save this area</h2><p>This area is too big to save with enough detail. Zoom in until the stretch you plan to fish fills the screen, then try again.</p><div class="row"><button type="button" class="plain" id="back-menu">Back</button></div>'), el('back-menu').addEventListener('click', () => showMenu());
+  openSheet(`<h2>Save this area</h2>
+    <p>Saves the ${esc(basemap.label.toLowerCase())} map you see now so it works without signal. Streams, public land and access points already work offline everywhere.</p>
+    <div class="card">About <b>${fmtMb(plan.bytes)}</b> · ${plan.tiles.length.toLocaleString()} map tiles${plan.maxZoom < 16 ? '<br><span class="small">A big area: the closest zoom levels are left out to stay under 60 MB. Zoom in first for full detail.</span>' : '<br><span class="small">Includes full detail.</span>'}</div>
+    <h3>Name</h3><input type="text" id="area-name" maxlength="40" placeholder="e.g. Upper Toccoa">
+    <div class="row"><button type="button" class="primary" id="area-save">Save for offline</button><button type="button" class="plain" id="back-menu">Cancel</button></div>
+    <div id="area-progress"></div>`);
+  el('back-menu').addEventListener('click', () => showMenu());
+  el('area-save').addEventListener('click', async () => {
+    const name = /** @type {HTMLInputElement} */ (el('area-name')).value.trim() || `Area saved ${new Date().toLocaleDateString()}`;
+    /** @type {HTMLButtonElement} */ (el('area-save')).disabled = true;
+    el('area-progress').innerHTML = '<progress id="area-bar" value="0" max="1"></progress><p class="small" id="area-count">Starting…</p><p class="small">Keep the app open until this finishes.</p>';
+    const saved = areas.begin({ name, bounds, basemap: basemapId, minZoom: plan.minZoom, maxZoom: plan.maxZoom, tileCount: plan.tiles.length, bytes: plan.bytes });
+    const mine = sheetToken;
+    /** Shows the outcome in the menu, or as a brief message if another panel is open by now. @param {string} text */
+    const report = (text) => (sheetToken === mine ? showMenu(text) : flash(text));
+    const cache = await caches.open(saved.cacheName);
+    let done = 0, failed = 0, bytes = 0;
+    const queue = [...plan.tiles];
+    const worker = async () => {
+      for (let t = queue.pop(); t; t = queue.pop()) {
+        const url = tileUrl(basemap.url, t);
+        try {
+          const res = await fetch(url, { mode: 'cors' });
+          if (!res.ok) throw new Error(String(res.status));
+          const blob = await res.blob();
+          bytes += blob.size;
+          await cache.put(url, new Response(blob, { headers: { 'content-type': blob.type || 'image/jpeg' } }));
+        } catch { failed++; }
+        done++;
+        const bar = /** @type {HTMLProgressElement|null} */ (document.getElementById('area-bar'));
+        if (bar) { bar.value = done / plan.tiles.length; el('area-count').textContent = `${done.toLocaleString()} of ${plan.tiles.length.toLocaleString()} tiles`; }
+      }
+    };
+    await Promise.all(Array.from({ length: 6 }, worker));
+    if (failed > plan.tiles.length * 0.1) {
+      areas.remove(saved.id);
+      await caches.delete(saved.cacheName);
+      return report(`Could not save “${name}”: ${failed.toLocaleString()} of ${plan.tiles.length.toLocaleString()} tiles failed to download. Check your connection and try again.`);
+    }
+    areas.finish(saved.id, bytes);
+    navigator.storage?.persist?.().catch(() => {});
+    report(`Saved “${name}” (${fmtMb(bytes)})${failed ? `; ${failed} tiles were missing` : ''}.`);
+  });
+}
+
+/** @param {string} [message] */
+function showMenu(message) {
+  const list = areas.list();
+  const pinCount = pins.list().length;
+  const content = openSheet(`<h2>Georgia Trout Map</h2>
+    ${message ? `<div class="card">${esc(message)}</div>` : ''}
+    <h3>Offline areas</h3>
+    ${list.length ? list.map((a) => `<div class="card"><div class="row"><div class="grow"><b>${esc(a.name)}</b><br><span class="small">${fmtMb(a.bytes)} · saved ${new Date(a.date).toLocaleDateString()}</span></div><button type="button" class="plain" data-open="${a.id}">Open</button><button type="button" class="plain danger" data-delete="${a.id}">Delete</button></div></div>`).join('') : '<p class="small">No areas saved. Move the map to where you will fish, then save it so the map works without signal.</p>'}
+    <div class="row"><button type="button" class="primary" id="save-area">Save the area on screen</button></div>
+    <h3>My pins</h3>
+    <p class="small">${pinCount} pin${pinCount === 1 ? '' : 's'} on this phone. They are not stored anywhere else, so keep a backup.</p>
+    <div class="row"><button type="button" class="plain" id="pins-backup" ${pinCount ? '' : 'disabled'}>Back up my pins</button><button type="button" class="plain" id="pins-restore">Restore from backup</button></div>
+    <h3>About the data</h3>
+    <p class="small">Trout streams, public land and access points: Georgia DNR Wildlife Resources Division, copied ${esc(meta.snapshotDate ?? 'at build time')}. Gauges: USGS Water Data, live${readingsAt ? `, last read ${ago(readingsAt)}` : ''}. Basemap: USGS The National Map. Private land ownership is not shown; Georgia has no public statewide parcel map.</p>
+    <div class="row"><button type="button" class="plain" id="refresh">Refresh gauge readings</button></div>
+    ${notice}`);
+  el('save-area').addEventListener('click', showSaveArea);
+  el('pins-backup').addEventListener('click', backupPins);
+  el('pins-restore').addEventListener('click', () => el('restore-file').click());
+  el('refresh').addEventListener('click', async () => { const mine = sheetToken; await loadReadings(); if (sheetToken === mine) showMenu(navigator.onLine && readingsAt && Date.now() - readingsAt < 60000 ? 'Gauge readings refreshed.' : 'Could not reach USGS. Showing the last readings.'); });
+  content.addEventListener('click', async (e) => {
+    const b = /** @type {HTMLElement} */ (e.target).closest('button');
+    if (!b) return;
+    const area = list.find((a) => a.id === (b.dataset.open ?? b.dataset.delete));
+    if (!area) return;
+    if (b.dataset.open) {
+      closeSheet();
+      if (area.basemap && area.basemap in BASEMAPS && area.basemap !== layerPrefs.basemap) {
+        layerPrefs.basemap = area.basemap;
+        writeJson('ga-trout-layers', layerPrefs);
+        applyBasemap();
+      }
+      // Never open below the zoom that was saved, or the map would be blank offline.
+      const box = L.latLngBounds([area.bounds.south, area.bounds.west], [area.bounds.north, area.bounds.east]);
+      map.setView(box.getCenter(), Math.max(map.getBoundsZoom(box), area.minZoom));
+    } else if (b.dataset.armed) {
+      if (canSaveOffline) await caches.delete(area.cacheName);
+      areas.remove(area.id);
+      showMenu(`Deleted “${area.name}”.`);
+    } else {
+      b.dataset.armed = '1';
+      b.textContent = 'Tap again';
+    }
+  });
+}
+el('btn-menu').addEventListener('click', () => showMenu());
+
+// ---------- start ----------
+
+// A save interrupted by the phone locking or the app closing is thrown away, not shown as saved.
+for (const stale of areas.unfinished()) {
+  areas.remove(stale.id);
+  if (canSaveOffline) caches.delete(stale.cacheName).catch(() => {});
+}
+
+showLayer('pins', pinGroup);
+drawPins();
+restoreCachedReadings();
+loadSnapshot().then(() => { paintGauges(); updateStatus(); loadReadings(); }).catch(() => flash('Could not load the map data. Check your connection and reopen the app.'));
+
+window.addEventListener('online', () => { updateStatus(); loadReadings(); });
+window.addEventListener('offline', updateStatus);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && (readingsAt === null || Date.now() - readingsAt > READINGS_MAX_AGE_MS)) loadReadings();
+});
+setInterval(() => { if (document.visibilityState === 'visible') loadReadings(); }, READINGS_MAX_AGE_MS);
+
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}

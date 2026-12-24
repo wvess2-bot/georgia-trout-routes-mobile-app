@@ -1,0 +1,19 @@
+{
+  "name": "georgia-trout-routes-mobile-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p .",
+    "serve": "node scripts/serve.mjs",
+    "snapshot": "node scripts/snapshot.mjs",
+    "e2e": "node tests/e2e/run.cjs"
+  },
+  "devDependencies": {
+    "@types/leaflet": "^1.9.23",
+    "@types/node": "^26.6.12",
+    "leaflet": "^1.9.4",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

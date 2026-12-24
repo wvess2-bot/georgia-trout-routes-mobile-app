@@ -1,0 +1,101 @@
+// Whole-app check in a real browser at iPhone size, against the live feeds.
+// Start the preview server first (npm run serve), then: npm run e2e
+const { chromium, devices } = require('playwright');
+const fs = require('fs');
+const APP = require('path').join(__dirname, '..', '..');
+const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { recursive: true });
+(async () => {
+  const streams = JSON.parse(fs.readFileSync(`${APP}/data/trout-streams.geojson`, 'utf8'));
+  const smith = streams.features.find((f) => f.properties.Name === 'Smith Creek' && f.properties.Delay_har === 'Yes');
+  const line = smith.geometry.type === 'LineString' ? smith.geometry.coordinates : smith.geometry.coordinates[0];
+  const [lon, lat] = line[Math.floor(line.length / 2)];
+  const browser = await chromium.launch({ ...(process.env.HTTPS_PROXY ? { proxy: { server: process.env.HTTPS_PROXY, bypass: 'localhost,127.0.0.1' } } : {}) });
+  const ctx = await browser.newContext({ ...devices['iPhone 14'], geolocation: { latitude: lat + 0.002, longitude: lon + 0.002 }, permissions: ['geolocation'] });
+  const page = await ctx.newPage();
+  const problems = [];
+  page.on('console', (m) => { if (m.type() === 'error') problems.push('console: ' + m.text()); });
+  page.on('pageerror', (e) => problems.push('pageerror: ' + e.message));
+  page.on('requestfailed', (r) => problems.push('failed: ' + r.url().slice(0, 120) + ' ' + r.failure()?.errorText));
+  const shot = (n) => page.screenshot({ path: `${out}/${n}.png` });
+  const step = async (name, fn) => { try { await fn(); console.log('ok   ' + name); } catch (e) { console.log('FAIL ' + name + ': ' + e.message.split('\n')[0]); await shot('fail-' + name.replace(/\W+/g, '-')); } };
+
+  await page.goto('http://localhost:8080/');
+  await step('overview loads with gauges', async () => {
+    await page.waitForSelector('.gauge-icon', { timeout: 30000 });
+    await page.waitForSelector('.gauge-icon.near, .gauge-icon.above, .gauge-icon.below', { timeout: 30000 });
+    await page.waitForTimeout(4000);
+    await shot('01-overview');
+    const counts = await page.evaluate(() => ({ gauges: document.querySelectorAll('.gauge-icon').length, coloured: document.querySelectorAll('.gauge-icon.near, .gauge-icon.above, .gauge-icon.below').length }));
+    console.log('     ', JSON.stringify(counts));
+  });
+
+  // Centre the map on a delayed-harvest stretch of Smith Creek and tap it.
+  await page.evaluate(([la, lo]) => localStorage.setItem('ga-trout-view', JSON.stringify({ lat: la, lon: lo, zoom: 14 })), [lat, lon]);
+  await page.reload();
+  await page.waitForSelector('.gauge-icon', { timeout: 30000 });
+  await page.waitForTimeout(5000);
+  const vp = page.viewportSize();
+  await step('tap stream shows details', async () => {
+    await page.touchscreen.tap(vp.width / 2, vp.height / 2);
+    await page.waitForSelector('#sheet:not([hidden]) h2', { timeout: 5000 });
+    const text = await page.innerText('#sheet-body');
+    console.log('     ', JSON.stringify(text.slice(0, 600)));
+    if (!/Smith Creek/.test(text) || !/Delayed harvest stream from November 1st to May 15th/.test(text)) throw new Error('wrong stream details');
+    await shot('02-stream');
+  });
+  await step('nearest gauge opens gauge reading', async () => {
+    await page.tap('#open-gauge');
+    await page.waitForSelector('.readings', { timeout: 5000 });
+    await page.waitForSelector('svg.trend', { timeout: 20000 });
+    console.log('     ', JSON.stringify((await page.innerText('#sheet-body')).slice(0, 500)));
+    await shot('03-gauge');
+  });
+  await step('layers panel', async () => { await page.tap('#btn-layers'); await page.waitForSelector('#basemaps'); await shot('04-layers'); await page.tap('button[data-basemap=satellite]'); await page.tap('#sheet-close'); await page.waitForTimeout(4000); await shot('05-satellite'); await page.tap('#btn-layers'); await page.tap('button[data-basemap=topo]'); await page.tap('#sheet-close'); });
+  await step('drop and edit a pin', async () => {
+    await page.tap('#btn-pin'); await page.tap('#pin-here');
+    await page.tap('button[data-type=parking]'); await page.fill('#pin-note', 'Gravel pull-off, room for 3 trucks'); await shot('06-pin-form');
+    await page.tap('#pin-save');
+    await page.waitForSelector('.pin-icon');
+    await page.tap('#sheet-close');
+    if ((await page.locator('.pin-icon').count()) !== 1) throw new Error('pin not drawn');
+    await page.reload(); await page.waitForSelector('.pin-icon', { timeout: 30000 });
+  });
+  await step('gps shows position', async () => { await page.waitForTimeout(2000); await page.tap('#btn-locate'); await page.waitForSelector('.me-icon', { timeout: 10000 }); await page.waitForTimeout(3000); await shot('07-gps'); });
+  await step('tap public land', async () => {
+    await page.touchscreen.tap(60, vp.height - 200);
+    await page.waitForTimeout(800);
+    console.log('     ', JSON.stringify((await page.innerText('#sheet-body')).slice(0, 200)));
+  });
+  await step('save area offline', async () => {
+    await page.tap('#btn-menu'); await page.waitForSelector('#save-area'); await shot('08-menu');
+    await page.tap('#save-area'); await page.waitForSelector('#area-name');
+    console.log('     ', JSON.stringify((await page.innerText('#sheet-body')).slice(0, 300)));
+    await page.fill('#area-name', 'Smith Creek'); await shot('09-save');
+    await page.tap('#area-save');
+    await page.waitForSelector('button[data-open]', { timeout: 180000 });
+    console.log('     ', JSON.stringify((await page.innerText('#sheet-body')).slice(0, 200)));
+    await shot('10-saved');
+  });
+  await step('works offline after reload', async () => {
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await page.waitForTimeout(8000); // let the service worker finish caching the app
+    await ctx.setOffline(true);
+    await page.reload();
+    await page.waitForSelector('.gauge-icon', { timeout: 30000 });
+    await page.waitForTimeout(4000);
+    const tiles = await page.evaluate(() => [...document.querySelectorAll('img.leaflet-tile')].filter((i) => i.complete && i.naturalWidth > 0).length);
+    console.log('      tiles drawn offline:', tiles, '| status:', await page.innerText('#status'));
+    if (!tiles) throw new Error('no basemap tiles offline');
+    const streamsDrawn = await page.evaluate(() => { const c = document.querySelector('.leaflet-streams-pane canvas'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i]) n++; return n; });
+    console.log('      stream pixels drawn offline:', streamsDrawn);
+    if (!streamsDrawn) throw new Error('streams not drawn offline');
+    await page.tap('#btn-menu');
+    await page.waitForSelector('button[data-open]', { timeout: 5000 });
+    await page.tap('button[data-open]');
+    await page.waitForTimeout(3000);
+    await shot('11-offline');
+    await ctx.setOffline(false);
+  });
+  console.log('problems:', problems.length ? '\n' + [...new Set(problems)].slice(0, 15).join('\n') : 'none');
+  await browser.close();
+})();
