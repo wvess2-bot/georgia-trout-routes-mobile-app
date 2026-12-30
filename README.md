@@ -6,6 +6,7 @@ A personal-use phone app for trout fishing in Georgia. One map with:
 - Public land: Chattahoochee National Forest, WMAs, state parks and other DNR lands
 - Live USGS stream gauges: flow, gauge height, water temperature, 7-day trend, and whether flow is below, near or above normal for the date
 - Access points: boat ramps, accessible fishing sites, WMA parking
+- Forest roads and trails in the Chattahoochee-Oconee National Forest, from the US Forest Service
 - Stocking: streams Georgia DNR stocked recently, highlighted on the map and listed newest first
 - Search by name across streams, access points, public land, gauges and your pins
 - Your GPS position, your own pins, and areas saved for use without signal

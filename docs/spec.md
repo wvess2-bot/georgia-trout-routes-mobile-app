@@ -117,3 +117,14 @@ streams and land still work without signal.
 - **Search**: names only, every word typed must appear, offline. Same-named stream segments that sit together are one result; a name shared by separate streams gives one result each. At most 12 results per kind.
 - **Modules**: *Stocking* (dated stocked stretches, stretch at a point) and *Search* (results by name), both tested through their interfaces with real DNR records.
 - **Tool buttons** run across the top so an open panel never covers one.
+
+## Addition: forest roads and trails (2026-12-30)
+
+37. As an angler, I want Forest Service roads on the map, marked passenger-car or high-clearance, so that I know whether I can drive to the water.
+38. As an angler, I want Forest Service trails on the map with who they are managed for, so that I can plan the walk in.
+39. As an angler, I want to search for a forest road by number or name and a trail by name.
+
+- **Source**: US Forest Service road (`EDW_RoadBasic_01`) and trail (`EDW_TrailNFSPublish_01`) layers, limited to the Chattahoochee-Oconee National Forest, copied into the snapshot and thinned to about 5 m.
+- **Shown** from zoom 11 in, under the stream lines, with separate switches for roads and trails.
+- **Not included**: roads closed to motor vehicles, county and state roads, and trails on state land. Gates and seasonal closures are not in the data.
+- **Module**: *Routes* (plain-word details of a road or trail record), tested with real Forest Service records.

@@ -96,3 +96,5 @@ progress { width: 100%; height: 12px; }
 #search-results .card { margin: 6px 0; }
 .key.stocked-week { border-top: 8px solid #ffc400; }
 .key.stocked-fortnight { border-top: 8px solid #ffe58a; }
+.key.road { border-top: 3px solid #7a4a1e; } .key.road.rough { border-top-style: dashed; }
+.key.trail { border-top: 3px dotted #1b1b1b; }

@@ -100,6 +100,45 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
     await page.waitForFunction(() => /Nothing found/.test(document.getElementById('search-results').textContent));
     await page.tap('#search-close');
   });
+  await step('forest road and trail open when tapped', async () => {
+    // Midpoints of Forest Road 4D and the Arkaquah Trail, each clear of streams and other lines.
+    for (const [la, lo, kind, title] of [[34.80047, -84.01901, 'Forest Service road', /Forest Road 4D · Spencer/], [34.87373, -83.83195, 'Forest Service trail', /Arkaquah/]]) {
+      await page.evaluate(([a, o]) => localStorage.setItem('ga-trout-view', JSON.stringify({ lat: a, lon: o, zoom: 15 })), [la, lo]);
+      await page.reload();
+      await page.waitForSelector('.gauge-icon', { state: 'attached', timeout: 30000 });
+      await page.waitForTimeout(3500);
+      await page.touchscreen.tap(vp.width / 2, vp.height / 2);
+      await page.waitForSelector('#sheet:not([hidden]) h2', { timeout: 5000 });
+      const text = await page.innerText('#sheet-body');
+      console.log('     ', JSON.stringify(text.slice(0, 200)));
+      if (!text.includes(kind) || !title.test(text)) throw new Error('wrong details for ' + kind);
+      await page.waitForTimeout(1500);
+      await shot(kind === 'Forest Service road' ? '17-forest-road' : '18-forest-trail');
+      await page.tap('#sheet-close');
+    }
+  });
+  await step('forest roads and trails can be searched and switched off', async () => {
+    for (const [q, heading, title] of [['fs 44', 'FOREST ROADS', /Forest Road 44 · Chattahoochee River/], ['benton mackaye', 'FOREST TRAILS', /Benton Mackaye/]]) {
+      await page.tap('#btn-search');
+      await page.fill('#search-input', q);
+      await page.waitForSelector('button[data-result]', { timeout: 5000 });
+      const text = await page.innerText('#search-results');
+      if (!text.toUpperCase().includes(heading)) throw new Error(q + ' gave no ' + heading + ': ' + text.slice(0, 160));
+      await page.tap(`h3:text-is("${heading[0] + heading.slice(1).toLowerCase()}") + button`);
+      await page.waitForSelector('#sheet:not([hidden]) h2', { timeout: 5000 });
+      const h2 = await page.innerText('#sheet-body h2');
+      console.log('      ' + q + ' -> ' + h2);
+      if (!title.test(h2)) throw new Error('opened ' + h2);
+      await page.waitForTimeout(2000);
+      if (q === 'fs 44') await shot('19-road-from-search');
+      await page.tap('#sheet-close');
+    }
+    await page.tap('#btn-layers');
+    await page.uncheck('input[data-layer="roads"]'); await page.uncheck('input[data-layer="trails"]');
+    await shot('20-layers');
+    await page.check('input[data-layer="roads"]'); await page.check('input[data-layer="trails"]');
+    await page.tap('#sheet-close');
+  });
   // Back to Smith Creek for the steps below.
   await page.evaluate(([la, lo]) => localStorage.setItem('ga-trout-view', JSON.stringify({ lat: la, lon: lo, zoom: 14 })), [lat, lon]);
   await page.reload();

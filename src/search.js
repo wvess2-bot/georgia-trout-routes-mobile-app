@@ -1,20 +1,21 @@
 // Search: looks up trout streams, public land, access points, gauges and pins by name.
 import { landUnit } from './land.js';
 import { distanceKm } from './gauges.js';
+import { routeDetails } from './routes.js';
 
 /**
  * @typedef {{south: number, west: number, north: number, east: number}} Bounds
  * @typedef {Object} SearchResult
- * @property {'stream'|'land'|'access'|'gauge'|'pin'} kind
+ * @property {'stream'|'land'|'access'|'road'|'trail'|'gauge'|'pin'} kind
  * @property {string} title
  * @property {string} subtitle
  * @property {{lat: number, lon: number}} center  where to take the map
  * @property {Bounds} [bounds]                    the whole extent, for streams and land
- * @property {any} ref                            the underlying stream segment, access point, land unit, gauge or pin
+ * @property {any} ref                            the underlying stream segment, access point, land unit, road or trail piece, gauge or pin
  */
 /** @typedef {SearchResult & {text: string}} Entry */
 
-const KIND_ORDER = { stream: 0, land: 1, access: 2, gauge: 3, pin: 4 };
+const KIND_ORDER = { stream: 0, land: 1, access: 2, road: 3, trail: 4, gauge: 5, pin: 6 };
 /** Segments of one name closer than this (in degrees) count as the same stream. */
 const SAME_STREAM_GAP = 0.02;
 const PIN_LABELS = { parking: 'Parking', access: 'Access point', 'good-water': 'Good water', hazard: 'Hazard', other: 'Other' };
@@ -138,6 +139,37 @@ function accessEntries(features) {
   return out;
 }
 
+/** One entry per forest road or trail, however many pieces it is mapped in. @param {any[]} features @returns {Entry[]} */
+function routeEntries(features) {
+  /** @type {Map<string, {entry: Entry, longest: number}>} */
+  const byRoute = new Map();
+  for (const f of features) {
+    const pts = points(f.geometry);
+    if (!pts.length) continue;
+    const d = routeDetails(f.properties ?? {});
+    const key = `${d.kind}|${d.title}|${d.name}`;
+    const bounds = boundsOf(pts);
+    const [lon, lat] = pts[Math.floor(pts.length / 2)];
+    const have = byRoute.get(key);
+    if (have?.entry.bounds) {
+      have.entry.bounds = union(have.entry.bounds, bounds);
+      if (pts.length > have.longest) { have.longest = pts.length; have.entry.center = { lat, lon }; have.entry.ref = f; }
+      continue;
+    }
+    const road = d.kind === 'road';
+    const number = clean(road ? f.properties.id : f.properties.trail_no);
+    byRoute.set(key, { longest: pts.length, entry: {
+      kind: road ? 'road' : 'trail',
+      title: road && d.name ? `${d.title} · ${d.name}` : d.title,
+      subtitle: road ? ['Forest road', d.vehicleText].filter(Boolean).join(' · ')
+        : [`${d.kind === 'water-trail' ? 'Water' : 'Forest'} trail ${number}`.trim(), d.uses.map((u) => u.use).join(', ')].filter(Boolean).join(' · '),
+      center: { lat, lon }, bounds, ref: f,
+      text: fold(road ? `forest road fs fsr ${number} ${d.name}` : `${d.title} trail ${number}`),
+    } });
+  }
+  return [...byRoute.values()].map((r) => r.entry);
+}
+
 /**
  * @param {string} title @param {string} text @param {string} query @param {string[]} words
  * @returns {number|null} lower is better; null means no match
@@ -149,13 +181,14 @@ function rank(title, text, query, words) {
   const tributary = / trib$/.test(t) && !/\btrib/.test(query) ? 10 : 0;
   if (t === query) return tributary;
   if (t.startsWith(query)) return tributary + 1;
-  if (words.every((w) => ` ${text}`.includes(` ${w}`))) return tributary + 2;
-  return tributary + 3;
+  if (words.every((w) => ` ${text} `.includes(` ${w} `))) return tributary + 2;
+  if (words.every((w) => ` ${text}`.includes(` ${w}`))) return tributary + 3;
+  return tributary + 4;
 }
 
 /**
  * Builds a search over the app's data.
- * @param {{streams?: any[], land?: any[], access?: any[], gauges?: {id: string, name: string, lat: number, lon: number}[], pins?: import('./pins.js').Pin[] | (() => import('./pins.js').Pin[])}} data
+ * @param {{streams?: any[], land?: any[], access?: any[], routes?: any[], gauges?: {id: string, name: string, lat: number, lon: number}[], pins?: import('./pins.js').Pin[] | (() => import('./pins.js').Pin[])}} data
  *   pins may be a function, so pins added later are found too
  * @returns {(query: string, near?: {lat: number, lon: number}, perKind?: number) => SearchResult[]}  at most perKind results of each kind
  */
@@ -165,6 +198,7 @@ export function createSearch(data) {
     ...streamEntries(data.streams ?? []),
     ...landEntries(data.land ?? []),
     ...accessEntries(data.access ?? []),
+    ...routeEntries(data.routes ?? []),
     ...(data.gauges ?? []).map((g) => /** @type {Entry} */ ({ kind: 'gauge', title: g.name, subtitle: 'USGS stream gauge', center: { lat: g.lat, lon: g.lon }, ref: g, text: fold(g.name) })),
   ];
   const pinEntries = () => (typeof data.pins === 'function' ? data.pins() : data.pins ?? [])

@@ -6,6 +6,7 @@ import { createPinStore, PIN_TYPES } from './pins.js';
 import { planArea, createAreaStore } from './offline.js';
 import { parseStocked, stockedNear } from './stocking.js';
 import { createSearch } from './search.js';
+import { routeDetails } from './routes.js';
 
 const USGS = 'https://api.waterdata.usgs.gov';
 const GEORGIA_BBOX = '-85.7,30.3,-80.7,35.1';
@@ -79,7 +80,7 @@ const todayKey = () => {
 // ---------- map ----------
 
 const savedView = readJson('ga-trout-view', { lat: 34.75, lon: -84.0, zoom: 9 });
-const layerPrefs = { streams: true, stocked: true, land: true, gauges: true, access: true, pins: true, basemap: 'topo', ...readJson('ga-trout-layers', {}) };
+const layerPrefs = { streams: true, stocked: true, roads: true, trails: true, land: true, gauges: true, access: true, pins: true, basemap: 'topo', ...readJson('ga-trout-layers', {}) };
 
 const map = L.map('map', {
   center: [savedView.lat, savedView.lon], zoom: savedView.zoom, minZoom: 6, maxZoom: 17,
@@ -123,6 +124,14 @@ const stockedGroup = L.layerGroup();
 /** Finds the map line for a stream segment from the snapshot. @type {Map<any, L.Path>} */
 const streamLayers = new Map();
 /** @type {L.Path|null} */ let selectedStream = null;
+/** The unselected line weight of whatever is selected. @type {() => number} */ let selectedWeight = () => 0;
+/** Forest roads and trails appear from this zoom in. */
+const ROUTES_MIN_ZOOM = 11;
+const ROUTE_WEIGHT = { road: 3, trail: 2.2 };
+/** @type {L.GeoJSON|null} */ let roadLayer = null;
+/** @type {L.GeoJSON|null} */ let trailLayer = null;
+/** Finds the map line for a road or trail piece from the snapshot. @type {Map<any, L.Path>} */
+const routeLayers = new Map();
 
 /** @param {string} id @param {L.Layer|null} layer */
 function showLayer(id, layer) {
@@ -231,7 +240,8 @@ function drawAccess() {
 map.on('moveend', drawAccess);
 map.on('zoomend', () => {
   streamLayer?.setStyle({ weight: streamWeight() });
-  selectedStream?.setStyle({ weight: streamWeight() + 4 });
+  selectedStream?.setStyle({ weight: selectedWeight() + 4 });
+  showRoutes();
   stockedGroup.eachLayer((l) => /** @type {L.Path} */ (l).setStyle({ weight: streamWeight() + 8 }));
 });
 
@@ -240,6 +250,8 @@ async function loadSnapshot() {
     getJson('data/trout-streams.geojson'), getJson('data/land.geojson'), getJson('data/access.geojson'),
     getJson('data/gauges.json'), getJson('data/meta.json').catch(() => ({})),
   ]);
+  // Added after the first release, so an older saved copy of the app may not have it yet.
+  const routes = await getJson('data/routes.geojson').catch(() => ({ features: [] }));
   meta = metaJson;
 
   landIndex = createLandIndex(land);
@@ -269,6 +281,7 @@ async function loadSnapshot() {
     },
   });
   showLayer('streams', streamLayer);
+  buildRoutes(routes);
   drawStocked();
 
   accessPoints = access.features.filter((/** @type {any} */ f) => f.geometry);
@@ -279,7 +292,7 @@ async function loadSnapshot() {
   buildGauges();
   showLayer('gauges', gaugeGroup);
 
-  search = createSearch({ streams: streams.features, land: land.features, access: accessPoints, gauges, pins: () => pins.list() });
+  search = createSearch({ streams: streams.features, land: land.features, access: accessPoints, routes: routes.features, gauges, pins: () => pins.list() });
 
   getJson('data/normals.json').then((n) => { for (const id of Object.keys(n)) fullYearNormals.add(id); packedNormals = { ...packedNormals, ...n }; paintGauges(); }).catch(() => {});
 }
@@ -370,12 +383,72 @@ function showStockingList() {
   });
 }
 
-/** @param {L.Path|null} layer */
-function selectStream(layer) {
-  selectedStream?.setStyle({ weight: streamWeight() });
+/** @param {L.Path|null} layer @param {() => number} [weight] */
+function selectStream(layer, weight = streamWeight) {
+  selectedStream?.setStyle({ weight: selectedWeight() });
   selectedStream = layer;
-  layer?.setStyle({ weight: streamWeight() + 4 });
+  selectedWeight = weight;
+  layer?.setStyle({ weight: weight() + 4 });
   layer?.bringToFront();
+}
+
+// ---------- forest roads and trails ----------
+
+/** @param {any} routes  the snapshot's roads and trails */
+function buildRoutes(routes) {
+  /** @param {'road'|'trail'} kind */
+  const build = (kind) => L.geoJSON(/** @type {any} */ ({ type: 'FeatureCollection', features: routes.features.filter((/** @type {any} */ f) => f.properties.kind === kind) }), {
+    pane: 'streams', bubblingMouseEvents: false,
+    style: (f) => (kind === 'road'
+      ? { renderer: streamRenderer, color: '#7a4a1e', weight: ROUTE_WEIGHT.road, opacity: 0.9, dashArray: routeDetails(f?.properties).vehicle === 'high-clearance' ? '7 6' : undefined }
+      : { renderer: streamRenderer, color: '#1b1b1b', weight: ROUTE_WEIGHT.trail, opacity: 0.85, dashArray: '2 6', lineCap: 'round' }),
+    onEachFeature: (f, layer) => {
+      routeLayers.set(f, /** @type {L.Path} */ (layer));
+      layer.on('click', (/** @type {any} */ e) => {
+        if (pinMode) return;
+        selectStream(/** @type {L.Path} */ (layer), () => ROUTE_WEIGHT[kind]);
+        showRoute(f.properties, { lat: e.latlng.lat, lon: e.latlng.lng });
+      });
+    },
+  });
+  roadLayer = build('road');
+  trailLayer = build('trail');
+  showRoutes();
+}
+
+/** Roads and trails are only drawn zoomed in, and always underneath the streams. */
+function showRoutes() {
+  const near = map.getZoom() >= ROUTES_MIN_ZOOM;
+  for (const [id, layer] of /** @type {const} */ ([['roads', roadLayer], ['trails', trailLayer]])) {
+    if (!layer) continue;
+    const want = near && layerPrefs[id];
+    if (want === map.hasLayer(layer)) continue;
+    if (!want) { layer.remove(); continue; }
+    layer.addTo(map);
+    layer.eachLayer((l) => { if (l !== selectedStream) /** @type {L.Path} */ (l).bringToBack(); });
+    stockedGroup.eachLayer((l) => /** @type {L.Path} */ (l).bringToBack());
+  }
+}
+
+/** @param {any} props @param {{lat: number, lon: number}} point */
+function showRoute(props, point) {
+  const d = routeDetails(props);
+  const road = d.kind === 'road';
+  const facts = [d.surface && `Surface: ${d.surface}`, d.miles !== null && `This piece: ${d.miles < 0.1 ? 'under 0.1' : d.miles} mi`].filter(Boolean).join(' · ');
+  const uses = road ? '' : d.uses.length
+    ? `<h3>Managed for</h3><p>${d.uses.map((u) => `${esc(u.use)} <span class="small">(${esc(u.season)})</span>`).join('<br>')}</p>`
+    : '<p class="small">The Forest Service lists no managed uses for this trail.</p>';
+  openSheet(`
+    <h2>${esc(road && d.name ? `${d.title} · ${d.name}` : d.title)}</h2>
+    <p class="sub">${road ? 'Forest Service road' : d.kind === 'water-trail' ? `Forest Service water trail${d.name ? ` · ${esc(d.name)}` : ''}` : `Forest Service trail${d.name ? ` · ${esc(d.name)}` : ''}`}</p>
+    ${d.vehicleText ? `<div class="badges"><span class="badge ${d.vehicle === 'passenger' ? 'public' : 'private'}">${esc(d.vehicleText)}</span></div>` : ''}
+    ${facts ? `<p>${esc(facts)}</p>` : ''}${uses}
+    <h3>Land at this spot</h3>${landHtml(landIndex.at(point))}
+    <div class="row"><button type="button" class="plain" id="pin-from-route">Drop a pin here</button></div>
+    <p><a href="https://maps.apple.com/?daddr=${point.lat},${point.lon}" target="_blank" rel="noopener">Directions in Maps</a></p>
+    <p class="notice">Roads and trails come from the US Forest Service, copied ${esc(meta.snapshotDate ?? 'at build time')}. Gates, seasonal closures and storm damage are not shown; check with the ranger district before a long drive.</p>`);
+  el('pin-from-route').addEventListener('click', () => showPinForm(point));
+  reveal(point);
 }
 
 // ---------- sheet ----------
@@ -726,13 +799,16 @@ function showLayers() {
   const check = (id, label) => `<label class="check"><input type="checkbox" data-layer="${id}" ${/** @type {any} */ (layerPrefs)[id] ? 'checked' : ''}>${label}</label>`;
   const content = openSheet(`<h2>Layers</h2>
     <div class="types" id="basemaps">${Object.entries(BASEMAPS).map(([id, b]) => `<button type="button" data-basemap="${id}" class="${layerPrefs.basemap === id ? 'on' : ''}">${b.label}</button>`).join('')}</div>
-    ${check('streams', 'Trout streams')}${check('stocked', 'Recently stocked')}${check('land', 'Public land')}${check('gauges', 'Stream gauges')}${check('access', 'Access points (zoom in to see)')}${check('pins', 'My pins')}
+    ${check('streams', 'Trout streams')}${check('stocked', 'Recently stocked')}${check('roads', 'Forest roads (zoom in to see)')}${check('trails', 'Forest trails (zoom in to see)')}${check('land', 'Public land')}${check('gauges', 'Stream gauges')}${check('access', 'Access points (zoom in to see)')}${check('pins', 'My pins')}
     <h3>Key</h3>
     <p><span class="key"></span>Designated trout stream</p>
     <p><span class="key special"></span>Special regulations</p>
     <p><span class="key dh"></span>Delayed harvest</p>
     <p><span class="key stocked-week"></span>Stocked in the last 7 days</p>
     <p><span class="key stocked-fortnight"></span>Stocked 8 to 14 days ago</p>
+    <p><span class="key road"></span>Forest road, passenger cars</p>
+    <p><span class="key road rough"></span>Forest road, high clearance only</p>
+    <p><span class="key trail"></span>Forest trail</p>
     <p><span class="key forest"></span>National Forest</p>
     <p><span class="key land"></span>DNR land: WMAs, state parks and others</p>
     <p><span class="dot" style="background:var(--below)"></span>Gauge below normal</p>
@@ -760,6 +836,7 @@ function showLayers() {
 function applyLayers() {
   showLayer('streams', streamLayer);
   showLayer('stocked', stockedGroup);
+  showRoutes();
   showLayer('land', landLayer);
   showLayer('gauges', gaugeGroup);
   showLayer('access', accessGroup);
@@ -843,7 +920,7 @@ function showMenu(message) {
     <p class="small">${pinCount} pin${pinCount === 1 ? '' : 's'} on this phone. They are not stored anywhere else, so keep a backup.</p>
     <div class="row"><button type="button" class="plain" id="pins-backup" ${pinCount ? '' : 'disabled'}>Back up my pins</button><button type="button" class="plain" id="pins-restore">Restore from backup</button></div>
     <h3>About the data</h3>
-    <p class="small">Trout streams, public land and access points: Georgia DNR Wildlife Resources Division, copied ${esc(meta.snapshotDate ?? 'at build time')}. Stocking: Georgia DNR, live${stockedAt ? `, last read ${ago(stockedAt)}` : ''}. Gauges: USGS Water Data, live${readingsAt ? `, last read ${ago(readingsAt)}` : ''}. Basemap: USGS The National Map. Private land ownership is not shown; Georgia has no public statewide parcel map.</p>
+    <p class="small">Trout streams, public land and access points: Georgia DNR Wildlife Resources Division, copied ${esc(meta.snapshotDate ?? 'at build time')}. Forest roads and trails: US Forest Service, same date. Stocking: Georgia DNR, live${stockedAt ? `, last read ${ago(stockedAt)}` : ''}. Gauges: USGS Water Data, live${readingsAt ? `, last read ${ago(readingsAt)}` : ''}. Basemap: USGS The National Map. Private land ownership is not shown; Georgia has no public statewide parcel map.</p>
     <div class="row"><button type="button" class="plain" id="refresh">Refresh gauge readings</button></div>
     ${notice}`);
   el('save-area').addEventListener('click', showSaveArea);
@@ -885,7 +962,7 @@ el('btn-menu').addEventListener('click', () => showMenu());
 /** @type {import('./search.js').SearchResult[]} */ let searchResults = [];
 const searchPanel = el('search');
 const searchInput = /** @type {HTMLInputElement} */ (el('search-input'));
-const KIND_HEADINGS = { stream: 'Trout streams', land: 'Public land', access: 'Access points', gauge: 'Stream gauges', pin: 'My pins' };
+const KIND_HEADINGS = { stream: 'Trout streams', land: 'Public land', access: 'Access points', road: 'Forest roads', trail: 'Forest trails', gauge: 'Stream gauges', pin: 'My pins' };
 
 function openSearch() {
   closeSheet();
@@ -904,11 +981,11 @@ function runSearch() {
   const box = el('search-results');
   const q = searchInput.value.trim();
   if (!search) { box.innerHTML = '<p class="small">The map data is still loading.</p>'; return; }
-  if (q.length < 2) { searchResults = []; box.innerHTML = '<p class="small">Type a river, creek, WMA, park, boat ramp or gauge name.</p>'; return; }
+  if (q.length < 2) { searchResults = []; box.innerHTML = '<p class="small">Type a river, creek, WMA, park, boat ramp, forest road, trail or gauge name.</p>'; return; }
   // Nearest first: from your position if it is known, otherwise from the middle of the map.
   const here = meMarker ? meMarker.getLatLng() : map.getCenter();
   searchResults = search(q, { lat: here.lat, lon: here.lng });
-  if (!searchResults.length) { box.innerHTML = `<p class="small">Nothing found for “${esc(q)}”. Search looks at names only: trout streams, public land, access points, gauges and your pins.</p>`; return; }
+  if (!searchResults.length) { box.innerHTML = `<p class="small">Nothing found for “${esc(q)}”. Search looks at names only: trout streams, public land, access points, forest roads and trails, gauges and your pins.</p>`; return; }
   let html = '', kind = '';
   searchResults.forEach((r, i) => {
     if (r.kind !== kind) { kind = r.kind; html += `<h3>${KIND_HEADINGS[r.kind]}</h3>`; }
@@ -947,6 +1024,13 @@ function goTo(r) {
     need('access');
     map.setView(at, Math.max(map.getZoom(), 15), { animate: false });
     showAccess(r.ref.properties, r.center);
+  } else if (r.kind === 'road' || r.kind === 'trail') {
+    need(r.kind === 'road' ? 'roads' : 'trails');
+    if (map.getZoom() < ROUTES_MIN_ZOOM) map.setView(at, ROUTES_MIN_ZOOM, { animate: false });
+    showRoutes();
+    const weight = ROUTE_WEIGHT[r.kind];
+    selectStream(routeLayers.get(r.ref) ?? null, () => weight);
+    showRoute(r.ref.properties, r.center);
   } else if (r.kind === 'gauge') {
     need('gauges');
     map.setView(at, Math.max(map.getZoom(), 13), { animate: false });

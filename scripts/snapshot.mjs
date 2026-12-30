@@ -2,9 +2,15 @@
 // Run with: node scripts/snapshot.mjs
 import { mkdir, writeFile } from 'node:fs/promises';
 import { parseNormals } from '../src/gauges.js';
+import { simplify } from '../src/routes.js';
 
 const DNR = 'https://services6.arcgis.com/9QlSLDqa0P1cHLhu/arcgis/rest/services';
 const USGS = 'https://api.waterdata.usgs.gov';
+const USFS = 'https://apps.fs.usda.gov/arcx/rest/services/EDW';
+// The Chattahoochee-Oconee National Forest, the only national forest in Georgia.
+const GEORGIA_FOREST = "admin_org LIKE '0803%'";
+// Roads and trails are thinned to about 5 m, which a phone map cannot tell from the original.
+const ROUTE_TOLERANCE = 0.00005;
 // Georgia, with a little of the neighbouring states so border rivers keep their gauges.
 const GEORGIA_BBOX = '-85.7,30.3,-80.7,35.1';
 // Gauges north of this latitude get their normal-flow percentiles packed into the app.
@@ -28,10 +34,10 @@ async function getJson(url, tries = 4) {
 }
 
 /** All features of an ArcGIS layer as GeoJSON, following paging. */
-async function arcgisLayer(/** @type {string} */ layerUrl, /** @type {string} */ outFields) {
+async function arcgisLayer(/** @type {string} */ layerUrl, /** @type {string} */ outFields, where = '1=1') {
   const features = [];
   for (let offset = 0; ; ) {
-    const q = new URLSearchParams({ where: '1=1', outFields, f: 'geojson', geometryPrecision: '5', orderByFields: outFields.split(',')[0], resultOffset: String(offset), resultRecordCount: '1000' });
+    const q = new URLSearchParams({ where, outFields, outSR: '4326', f: 'geojson', geometryPrecision: '5', orderByFields: outFields.split(',')[0], resultOffset: String(offset), resultRecordCount: '1000' });
     const page = await getJson(`${layerUrl}/query?${q}`);
     features.push(...page.features);
     if (!page.features.length || !(page.exceededTransferLimit ?? page.properties?.exceededTransferLimit)) break;
@@ -96,6 +102,21 @@ await write('access.geojson', collection([
   ...parking.map((f) => { const { OBJECTID, ...p } = f.properties; return strip(f, { kind: 'wma-parking', ...p }); }),
 ]));
 
+// Forest roads and trails, from the US Forest Service.
+const thin = (/** @type {any} */ g) => (g.type === 'LineString'
+  ? { type: g.type, coordinates: simplify(g.coordinates, ROUTE_TOLERANCE) }
+  : { type: g.type, coordinates: g.coordinates.map((/** @type {number[][]} */ l) => simplify(l, ROUTE_TOLERANCE)) });
+const roads = (await arcgisLayer(`${USFS}/EDW_RoadBasic_01/MapServer/0`, 'objectid,id,name,oper_maint_level,surface_type,gis_miles', GEORGIA_FOREST)).filter((f) => f.geometry);
+const trails = (await arcgisLayer(`${USFS}/EDW_TrailNFSPublish_01/MapServer/0`, 'objectid,trail_no,trail_name,trail_type,trail_surface,hiker_pedestrian_managed,pack_saddle_managed,bicycle_managed,motorcycle_managed,atv_managed,fourwd_managed,gis_miles', GEORGIA_FOREST)).filter((f) => f.geometry);
+await write('routes.geojson', collection([
+  ...roads.map((f) => { const { objectid, ...p } = f.properties; return { type: 'Feature', properties: { kind: 'road', ...p }, geometry: thin(f.geometry) }; }),
+  ...trails.map((f) => {
+    const { objectid, ...p } = f.properties;
+    for (const k of Object.keys(p)) if (p[k] === null) delete p[k];
+    return { type: 'Feature', properties: { kind: 'trail', ...p }, geometry: thin(f.geometry) };
+  }),
+]));
+
 // Gauges that report flow, with their names.
 const latest = await usgsItems(`${USGS}/ogcapi/v0/collections/latest-continuous/items?bbox=${GEORGIA_BBOX}&parameter_code=00060&limit=5000&properties=monitoring_location_id&f=json`);
 const named = await usgsItems(`${USGS}/ogcapi/v0/collections/monitoring-locations/items?bbox=${GEORGIA_BBOX}&site_type_code=ST&limit=10000&properties=monitoring_location_name&f=json`);
@@ -122,5 +143,5 @@ await write('normals.json', normals);
 
 await write('meta.json', {
   snapshotDate: new Date().toISOString().slice(0, 10),
-  counts: { streams: streams.length, land: forest.length + dnrLands.length, access: ramps.length + ada.length + parking.length, gauges: gauges.length, gaugesWithNormals: Object.keys(normals).length },
+  counts: { streams: streams.length, land: forest.length + dnrLands.length, access: ramps.length + ada.length + parking.length, roads: roads.length, trails: trails.length, gauges: gauges.length, gaugesWithNormals: Object.keys(normals).length },
 });
