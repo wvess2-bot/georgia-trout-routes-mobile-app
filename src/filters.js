@@ -5,10 +5,11 @@ import { flowStatus } from './gauges.js';
 const TOO_WARM_F = 68;
 
 /** @typedef {'good'|'low'|'high'|'warm'|'unknown'} Conditions */
-/** @typedef {'stocked7'|'stocked14'|'good'|'quiet'|'notes'|'special'|'dh'} FilterId */
+/** @typedef {'stocked7'|'stocked14'|'fresh'|'good'|'quiet'|'notes'|'special'|'dh'} FilterId */
 /**
  * @typedef {Object} StreamFacts
  * @property {'week'|'fortnight'|'older'|null} stocked  how recently DNR stocked it, if it is in the stocked layer
+ * @property {number|null} weekends  weekends since that stocking
  * @property {Conditions} conditions
  * @property {boolean} hasNotes
  * @property {boolean} quiet  a small creek that little has been written about
@@ -19,6 +20,7 @@ const TOO_WARM_F = 68;
 export const FILTERS = [
   { id: 'stocked7', label: 'Stocked in last 7 days' },
   { id: 'stocked14', label: 'Stocked in last 14 days' },
+  { id: 'fresh', label: 'Stocked, no weekend since' },
   { id: 'good', label: 'Good conditions now' },
   { id: 'quiet', label: 'Little-known creeks' },
   { id: 'notes', label: 'Has angler notes' },
@@ -49,6 +51,7 @@ export function matches(chosen, s) {
     switch (id) {
       case 'stocked7': return s.stocked === 'week';
       case 'stocked14': return s.stocked === 'week' || s.stocked === 'fortnight';
+      case 'fresh': return (s.stocked === 'week' || s.stocked === 'fortnight') && s.weekends === 0;
       case 'good': return s.conditions === 'good';
       case 'quiet': return s.quiet;
       case 'notes': return s.hasNotes;

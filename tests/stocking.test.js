@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { parseStocked, stockedNear } from '../src/stocking.js';
+import { parseStocked, stockedNear, weekendsSince } from '../src/stocking.js';
 
 // Four real features from Georgia DNR's Recently_Stocked_Streams layer, recorded 2026-12-30.
 // Dates were read off the raw LastStock values: Smith Creek DH 2026-12-18, Amicalola Creek DH
@@ -62,5 +62,28 @@ describe('stocking at a tapped spot', () => {
     expect(stockedNear({ lat: 34.9, lon: -84.5 }, stocked)).toBeNull();
     // About 700 m from the Smith Creek line.
     expect(stockedNear({ lat: 34.72451 + 0.006, lon: -83.72655 - 0.006 }, stocked)).toBeNull();
+  });
+});
+
+describe('weekends since a stocking', () => {
+  // 18 Dec 2026 is a Friday; 19-20 and 26-27 Dec are the weekends that follow.
+  it('is none on the day of stocking and on weekdays before the first weekend', () => {
+    expect(weekendsSince('2026-12-14', '2026-12-18')).toBe(0);
+    expect(weekendsSince('2026-12-18', '2026-12-18')).toBe(0);
+  });
+  it('counts a weekend as soon as its Saturday arrives', () => {
+    expect(weekendsSince('2026-12-18', '2026-12-19')).toBe(1);
+    expect(weekendsSince('2026-12-18', '2026-12-20')).toBe(1);
+    expect(weekendsSince('2026-12-18', '2026-12-25')).toBe(1);
+    expect(weekendsSince('2026-12-18', '2026-12-30')).toBe(2);
+  });
+  it('does not count the Saturday of stocking itself, but does count the Sunday after it', () => {
+    expect(weekendsSince('2026-12-19', '2026-12-19')).toBe(0);
+    expect(weekendsSince('2026-12-19', '2026-12-20')).toBe(1);
+    expect(weekendsSince('2026-12-20', '2026-12-21')).toBe(0);
+  });
+  it('is carried on each stocked stretch', () => {
+    const smith = parseStocked(layer, new Date('2026-12-30T15:00:00-05:00')).find((s) => s.name === 'Smith Creek DH');
+    expect(smith?.weekends).toBe(2);
   });
 });

@@ -5,6 +5,7 @@
  * @property {string} name      DNR's name for the stocked stretch
  * @property {string} date      day it was last stocked, "YYYY-MM-DD"
  * @property {number} daysAgo
+ * @property {number} weekends  weekends that have come since it was stocked
  * @property {'week'|'fortnight'|'older'} recency  last 7 days, 8 to 14 days, or longer ago
  * @property {{lat: number, lon: number}} center   a point on the stretch
  * @property {number[][][]} lines  its geometry as lines of [lon, lat]
@@ -17,6 +18,24 @@ function linesOf(geometry) {
   if (geometry?.type === 'LineString') return [geometry.coordinates];
   if (geometry?.type === 'MultiLineString') return geometry.coordinates;
   return [];
+}
+
+/**
+ * How many weekends have come since a stocking: a rough measure of how hard the fish have been fished.
+ * A weekend counts once its Saturday or Sunday falls after the stocking day, up to and including today.
+ * @param {string} stockedOn  "YYYY-MM-DD"
+ * @param {string} today      "YYYY-MM-DD"
+ */
+export function weekendsSince(stockedOn, today) {
+  const end = Date.parse(`${today}T00:00:00Z`);
+  const weekends = new Set();
+  for (let t = Date.parse(`${stockedOn}T00:00:00Z`) + DAY; t <= end; t += DAY) {
+    const weekday = new Date(t).getUTCDay();
+    // Name each weekend by its Saturday.
+    if (weekday === 6) weekends.add(t);
+    else if (weekday === 0) weekends.add(t - DAY);
+  }
+  return weekends.size;
 }
 
 /**
@@ -41,6 +60,7 @@ export function parseStocked(collection, now = new Date()) {
       name: String(f.properties.Name ?? '').trim() || 'Stocked stream',
       date: day.toISOString().slice(0, 10),
       daysAgo,
+      weekends: weekendsSince(day.toISOString().slice(0, 10), new Date(today).toISOString().slice(0, 10)),
       recency: daysAgo <= 7 ? 'week' : daysAgo <= 14 ? 'fortnight' : 'older',
       center: { lat, lon },
       lines,

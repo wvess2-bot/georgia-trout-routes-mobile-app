@@ -145,5 +145,6 @@ streams and land still work without signal.
 
 - A Filter button picks out streams that pass every ticked filter and fades the rest: stocked in the last 7 or 14 days, good conditions now, has angler notes, special regulations, delayed harvest. The panel lists the matching streams nearest first.
 - **Good conditions** means the stream's gauge (on it, or nearest in the same basin) reads inside its normal range for the date, and under 68°F where it reports water temperature. Streams without such a gauge never match. Stream cards show the same verdict as a badge.
+- **Weekends since stocking**: each stocked stretch shows days and weekends since it was stocked, and a filter picks streams stocked in the last 14 days with no weekend since. It is a rough stand-in for fishing pressure.
 - **Little-known creeks**: a filter for 15 small creeks the notes research found little written about, flagged in `scripts/merge-notes.mjs`.
 - **Not built**: crowding from Google Maps "popular times". Google offers no way for an app to read it, and collecting it over time would need a server.
