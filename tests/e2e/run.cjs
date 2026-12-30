@@ -188,6 +188,12 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
     await page.waitForTimeout(1500);
     await shot('23-filtered-map');
     await page.tap('#btn-filter');
+    await page.uncheck('input[data-filter="dh"]');
+    await page.check('input[data-filter="quiet"]');
+    await page.waitForSelector('button[data-match]');
+    const quiet = await page.locator('button[data-match]').count();
+    if (quiet !== 15) throw new Error('expected 15 little-known creeks, got ' + quiet);
+    await shot('24-quiet-creeks');
     await page.tap('#clear-filters');
     if (await page.evaluate(() => document.getElementById('btn-filter').classList.contains('on'))) throw new Error('filter still on');
     await page.tap('#sheet-close');

@@ -27,8 +27,8 @@ describe('fishing conditions on a stream', () => {
 });
 
 describe('filtering streams', () => {
-  const smith = { stocked: /** @type {const} */ ('fortnight'), conditions: /** @type {const} */ ('good'), hasNotes: true, kind: /** @type {const} */ ('delayed-harvest') };
-  const allen = { stocked: null, conditions: /** @type {const} */ ('high'), hasNotes: false, kind: /** @type {const} */ ('standard') };
+  const smith = { stocked: /** @type {const} */ ('fortnight'), conditions: /** @type {const} */ ('good'), hasNotes: true, quiet: false, kind: /** @type {const} */ ('delayed-harvest') };
+  const allen = { stocked: null, conditions: /** @type {const} */ ('high'), hasNotes: false, quiet: false, kind: /** @type {const} */ ('standard') };
 
   it('matches everything when no filter is on', () => {
     expect(matches([], allen)).toBe(true);
@@ -52,7 +52,11 @@ describe('filtering streams', () => {
     expect(matches(['special'], smith)).toBe(true);
     expect(matches(['special'], allen)).toBe(false);
   });
+  it('matches little-known creeks', () => {
+    expect(matches(['quiet'], { ...allen, quiet: true })).toBe(true);
+    expect(matches(['quiet'], smith)).toBe(false);
+  });
   it('names every filter for the screen', () => {
-    expect(FILTERS.map((f) => f.id)).toEqual(['stocked7', 'stocked14', 'good', 'notes', 'special', 'dh']);
+    expect(FILTERS.map((f) => f.id)).toEqual(['stocked7', 'stocked14', 'good', 'quiet', 'notes', 'special', 'dh']);
   });
 });

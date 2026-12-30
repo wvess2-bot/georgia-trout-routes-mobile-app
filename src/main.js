@@ -541,7 +541,7 @@ function showStream(props, point) {
   ].join('');
   const lastStocked = stockedNear(point, stocked);
   const note = streamNotes.for(d.name ?? '', d.basin ?? '');
-  const noteHtml = note ? `<h3>Angler notes</h3><ul class="notes">${note.bullets.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>
+  const noteHtml = note ? `<h3>Angler notes</h3>${note.quiet ? '<p class="small">A little-known creek: not much has been written about it, so these notes are short. Expect to work things out yourself.</p>' : ''}<ul class="notes">${note.bullets.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>
     <details class="sources"><summary>Sources and caution</summary>
       <p class="small">Written for this app on ${esc(note.compiled)} from public web pages, agency reports, fly shop reports and forum posts; newer reports were preferred. Nobody has checked these on the water, and closures, stocking and access change, so confirm before a long drive. Sources marked “summary only” could not be opened and were read only as search-result summaries.</p>
       ${note.sources.length ? `<ul class="small">${note.sources.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a>${s.year ? ` (${s.year})` : ''}${s.opened ? '' : ' · summary only'}</li>`).join('')}</ul>` : ''}
@@ -1035,7 +1035,7 @@ function streamFacts(f) {
     const found = near.length ? stockedNear(p, near) : null;
     if (found && (!hit || found.daysAgo < hit.daysAgo)) hit = found;
   }
-  return { stocked: hit?.recency ?? null, conditions: conditionsAt(fixed.gauge), hasNotes: !!streamNotes.for(f.properties.Name ?? '', f.properties.Basin ?? ''), kind: f.properties.kind };
+  return { stocked: hit?.recency ?? null, conditions: conditionsAt(fixed.gauge), hasNotes: !!streamNotes.for(f.properties.Name ?? '', f.properties.Basin ?? ''), quiet: streamNotes.for(f.properties.Name ?? '', f.properties.Basin ?? '')?.quiet === true, kind: f.properties.kind };
 }
 
 /** Stream pieces that pass the chosen filters. @type {Set<any>} */
@@ -1074,7 +1074,7 @@ function showFilters() {
       ${shown.map(({ f, miles }, i) => `<button type="button" class="card" data-match="${i}"><b>${esc(f.properties.Name)}</b><br><span class="small">${esc(f.properties.Basin)} basin · ${miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi ${meMarker ? 'from you' : 'from map centre'}</span></button>`).join('')}
       ${list.length > shown.length ? `<p class="small">Showing the nearest ${shown.length}.</p>` : ''}
       ${list.length ? '' : '<p class="small">Nothing matches right now.</p>'}` : ''}
-    <p class="notice">Good conditions means the gauge for the stream (on it, or the nearest in the same river basin) reads within its normal range for today, and under 68°F where it reports water temperature. Many small streams have no such gauge and never match. Stocking comes from Georgia DNR's stocked-streams layer${stockedAt ? `, read ${ago(stockedAt)}` : ''}; readings${readingsAt ? ` from ${ago(readingsAt)}` : ' not loaded yet'}.</p>`);
+    <p class="notice">Little-known creeks are 15 small streams the research found little written about. Good conditions means the gauge for the stream (on it, or the nearest in the same river basin) reads within its normal range for today, and under 68°F where it reports water temperature. Many small streams have no such gauge and never match. Stocking comes from Georgia DNR's stocked-streams layer${stockedAt ? `, read ${ago(stockedAt)}` : ''}; readings${readingsAt ? ` from ${ago(readingsAt)}` : ' not loaded yet'}.</p>`);
   content.addEventListener('change', (e) => {
     const id = /** @type {import('./filters.js').FilterId|undefined} */ (/** @type {HTMLInputElement} */ (e.target).dataset.filter);
     if (!id) return;

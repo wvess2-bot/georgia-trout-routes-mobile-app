@@ -38,6 +38,12 @@ describe('stream notes', () => {
     expect(mixed.for('X Creek', 'Coosa')?.sources.map((s) => s.opened)).toEqual([true, false, false]);
   });
 
+  it('marks a little-known creek', () => {
+    const q = createNotes({ compiled: '2026-12-30', notes: [{ name: 'Sea Creek', basin: 'Tennessee', quiet: true, bullets: ['b'], sources: [] }, { name: 'Y Creek', basin: 'Coosa', bullets: ['b'], sources: [] }] });
+    expect(q.for('Sea Creek', 'Tennessee')?.quiet).toBe(true);
+    expect(q.for('Y Creek', 'Coosa')?.quiet).toBe(false);
+  });
+
   it('copes with no notes file', () => {
     expect(createNotes(null).for('Smith Creek', 'Chattahoochee')).toBeNull();
   });
