@@ -6,6 +6,8 @@ import { createSearch } from '../src/search.js';
 // Chattahoochee-Oconee National Forest (2026-12-30), with `kind` added as the snapshot does.
 const road44 = { kind: 'road', id: '44', name: 'CHATTAHOOCHEE RIVER', oper_maint_level: '3 - SUITABLE FOR PASSENGER CARS', surface_type: 'AGG - CRUSHED AGGREGATE OR GRAVEL', gis_miles: 8.199 };
 const road4D = { kind: 'road', id: '4D', name: 'SPENCER', oper_maint_level: '2 - HIGH CLEARANCE VEHICLES', surface_type: 'AGG - CRUSHED AGGREGATE OR GRAVEL', gis_miles: 3.176 };
+// From the Forest Service's "roads closed to motorized uses" layer; the snapshot marks these closed.
+const road16B = { kind: 'road', closed: true, id: '16B', name: 'IRON MOUNTAIN', oper_maint_level: '2 - HIGH CLEARANCE VEHICLES', surface_type: 'NAT - NATIVE MATERIAL', gis_miles: 0.874 };
 const emery = { kind: 'trail', trail_no: '97', trail_name: 'EMERY CREEK', trail_type: 'TERRA', trail_surface: 'NAT - NATIVE MATERIAL', hiker_pedestrian_managed: '01/01-12/31', pack_saddle_managed: null, bicycle_managed: null, motorcycle_managed: null, atv_managed: null, fourwd_managed: null, gis_miles: 0.356 };
 const jonesDam = { kind: 'trail', trail_no: '223E', trail_name: 'FDR-872 JONES CREEK DAM TRAIL', trail_type: 'TERRA', trail_surface: 'NAT - NATIVE MATERIAL', hiker_pedestrian_managed: '01/01-12/31', pack_saddle_managed: '01/01-12/31', bicycle_managed: '01/01-12/31', motorcycle_managed: null, atv_managed: null, fourwd_managed: null, gis_miles: 3.177 };
 const moates = { kind: 'trail', trail_no: '186', trail_name: 'MOATES KNOB OHV TRAIL', trail_type: 'TERRA', trail_surface: 'NAT - NATIVE MATERIAL', hiker_pedestrian_managed: null, pack_saddle_managed: null, bicycle_managed: null, motorcycle_managed: '03/16-01/02', atv_managed: '03/16-01/02', fourwd_managed: null, gis_miles: 3.507 };
@@ -16,7 +18,7 @@ describe('forest road details', () => {
   it('names a road by its number and name and says what can drive it', () => {
     expect(routeDetails(road44)).toEqual({
       kind: 'road', title: 'Forest Road 44', name: 'Chattahoochee River',
-      vehicle: 'passenger', vehicleText: 'Suitable for passenger cars', surface: 'Gravel', miles: 8.2, uses: [],
+      closed: false, vehicle: 'passenger', vehicleText: 'Suitable for passenger cars', surface: 'Gravel', miles: 8.2, uses: [],
     });
   });
 
@@ -25,6 +27,15 @@ describe('forest road details', () => {
     expect(d.title).toBe('Forest Road 4D');
     expect(d.vehicle).toBe('high-clearance');
     expect(d.vehicleText).toBe('High-clearance vehicles only');
+  });
+
+  it('says a road closed to motor vehicles is closed, whatever it was built for', () => {
+    const d = routeDetails(road16B);
+    expect(d.title).toBe('Forest Road 16B');
+    expect(d.closed).toBe(true);
+    expect(d.vehicle).toBeNull();
+    expect(d.vehicleText).toBe('Closed to motor vehicles');
+    expect(d.surface).toBe('Dirt');
   });
 
   it('describes paved and dirt surfaces in plain words', () => {
@@ -39,7 +50,7 @@ describe('forest trail details', () => {
   it('names a hiking trail and lists who it is managed for', () => {
     expect(routeDetails(emery)).toEqual({
       kind: 'trail', title: 'Emery Creek', name: 'Trail 97',
-      vehicle: null, vehicleText: null, surface: 'Dirt', miles: 0.4,
+      closed: false, vehicle: null, vehicleText: null, surface: 'Dirt', miles: 0.4,
       uses: [{ use: 'Hiking', season: 'all year' }],
     });
   });
@@ -109,6 +120,13 @@ describe('searching forest roads and trails', () => {
     const spur = { ...road44, id: '44C', name: 'POPLAR STUMP' };
     const both = createSearch({ routes: [feature(road44, line([-83.80, 34.75], [-83.78, 34.77])), feature(spur, line([-83.70, 34.70], [-83.69, 34.71]))] });
     expect(both('fs 44', { lat: 34.70, lon: -83.70 }).map((r) => r.title)).toEqual(['Forest Road 44 · Chattahoochee River', 'Forest Road 44C · Poplar Stump']);
+  });
+
+  it('lists the closed part of a road separately from the part open to vehicles', () => {
+    const closed44 = { ...road44, closed: true };
+    const both = createSearch({ routes: [feature(road44, line([-83.80, 34.75], [-83.78, 34.77])), feature(closed44, line([-83.78, 34.77], [-83.77, 34.78])), feature(road16B, line([-84.1, 34.6], [-84.09, 34.61]))] });
+    expect(both('fs 44').map((r) => r.subtitle)).toEqual(['Forest road · Suitable for passenger cars', 'Forest road · Closed to motor vehicles']);
+    expect(both('iron mountain').map((r) => `${r.title} (${r.subtitle})`)).toEqual(['Forest Road 16B · Iron Mountain (Forest road · Closed to motor vehicles)']);
   });
 
   it('finds trails by name', () => {

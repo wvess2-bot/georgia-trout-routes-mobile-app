@@ -102,7 +102,7 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
   });
   await step('forest road and trail open when tapped', async () => {
     // Midpoints of Forest Road 4D and the Arkaquah Trail, each clear of streams and other lines.
-    for (const [la, lo, kind, title] of [[34.80047, -84.01901, 'Forest Service road', /Forest Road 4D · Spencer/], [34.87373, -83.83195, 'Forest Service trail', /Arkaquah/]]) {
+    for (const [la, lo, kind, title] of [[34.80047, -84.01901, 'Forest Service road', /Forest Road 4D · Spencer/], [34.87373, -83.83195, 'Forest Service trail', /Arkaquah/], [34.67447, -83.36429, 'closed to vehicles', /Forest Road 182\b[\s\S]*Closed to motor vehicles/]]) {
       await page.evaluate(([a, o]) => localStorage.setItem('ga-trout-view', JSON.stringify({ lat: a, lon: o, zoom: 15 })), [la, lo]);
       await page.reload();
       await page.waitForSelector('.gauge-icon', { state: 'attached', timeout: 30000 });
@@ -113,7 +113,7 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
       console.log('     ', JSON.stringify(text.slice(0, 200)));
       if (!text.includes(kind) || !title.test(text)) throw new Error('wrong details for ' + kind);
       await page.waitForTimeout(1500);
-      await shot(kind === 'Forest Service road' ? '17-forest-road' : '18-forest-trail');
+      await shot(kind === 'Forest Service road' ? '17-forest-road' : kind === 'closed to vehicles' ? '21-closed-road' : '18-forest-trail');
       await page.tap('#sheet-close');
     }
   });
@@ -134,9 +134,9 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
       await page.tap('#sheet-close');
     }
     await page.tap('#btn-layers');
-    await page.uncheck('input[data-layer="roads"]'); await page.uncheck('input[data-layer="trails"]');
+    await page.uncheck('input[data-layer="roads"]'); await page.uncheck('input[data-layer="closedRoads"]'); await page.uncheck('input[data-layer="trails"]');
     await shot('20-layers');
-    await page.check('input[data-layer="roads"]'); await page.check('input[data-layer="trails"]');
+    await page.check('input[data-layer="roads"]'); await page.check('input[data-layer="closedRoads"]'); await page.check('input[data-layer="trails"]');
     await page.tap('#sheet-close');
   });
   // Back to Smith Creek for the steps below.

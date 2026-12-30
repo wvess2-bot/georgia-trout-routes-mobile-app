@@ -107,9 +107,12 @@ const thin = (/** @type {any} */ g) => (g.type === 'LineString'
   ? { type: g.type, coordinates: simplify(g.coordinates, ROUTE_TOLERANCE) }
   : { type: g.type, coordinates: g.coordinates.map((/** @type {number[][]} */ l) => simplify(l, ROUTE_TOLERANCE)) });
 const roads = (await arcgisLayer(`${USFS}/EDW_RoadBasic_01/MapServer/0`, 'objectid,id,name,oper_maint_level,surface_type,gis_miles', GEORGIA_FOREST)).filter((f) => f.geometry);
+// Roads the Forest Service lists as closed to motorized uses: often gated, and a way in on foot.
+const closedRoads = (await arcgisLayer(`${USFS}/EDW_RoadBasic_01/MapServer/1`, 'objectid,id,name,oper_maint_level,surface_type,gis_miles', GEORGIA_FOREST)).filter((f) => f.geometry);
 const trails = (await arcgisLayer(`${USFS}/EDW_TrailNFSPublish_01/MapServer/0`, 'objectid,trail_no,trail_name,trail_type,trail_surface,hiker_pedestrian_managed,pack_saddle_managed,bicycle_managed,motorcycle_managed,atv_managed,fourwd_managed,gis_miles', GEORGIA_FOREST)).filter((f) => f.geometry);
 await write('routes.geojson', collection([
   ...roads.map((f) => { const { objectid, ...p } = f.properties; return { type: 'Feature', properties: { kind: 'road', ...p }, geometry: thin(f.geometry) }; }),
+  ...closedRoads.map((f) => { const { objectid, ...p } = f.properties; return { type: 'Feature', properties: { kind: 'road', closed: true, ...p }, geometry: thin(f.geometry) }; }),
   ...trails.map((f) => {
     const { objectid, ...p } = f.properties;
     for (const k of Object.keys(p)) if (p[k] === null) delete p[k];
@@ -143,5 +146,5 @@ await write('normals.json', normals);
 
 await write('meta.json', {
   snapshotDate: new Date().toISOString().slice(0, 10),
-  counts: { streams: streams.length, land: forest.length + dnrLands.length, access: ramps.length + ada.length + parking.length, roads: roads.length, trails: trails.length, gauges: gauges.length, gaugesWithNormals: Object.keys(normals).length },
+  counts: { streams: streams.length, land: forest.length + dnrLands.length, access: ramps.length + ada.length + parking.length, roads: roads.length, closedRoads: closedRoads.length, trails: trails.length, gauges: gauges.length, gaugesWithNormals: Object.keys(normals).length },
 });

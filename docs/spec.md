@@ -126,5 +126,6 @@ streams and land still work without signal.
 
 - **Source**: US Forest Service road (`EDW_RoadBasic_01`) and trail (`EDW_TrailNFSPublish_01`) layers, limited to the Chattahoochee-Oconee National Forest, copied into the snapshot and thinned to about 5 m.
 - **Shown** from zoom 11 in, under the stream lines, with separate switches for roads and trails.
-- **Not included**: roads closed to motor vehicles, county and state roads, and trails on state land. Gates and seasonal closures are not in the data.
+- **Closed roads** (added 2026-12-30): the Forest Service's "roads closed to motorized uses" layer, drawn grey with their own switch, as walk-in routes. The data does not say which have a physical gate.
+- **Not included**: county and state roads, and trails on state land. Seasonal closures are not in the data.
 - **Module**: *Routes* (plain-word details of a road or trail record), tested with real Forest Service records.

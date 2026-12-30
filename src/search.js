@@ -147,7 +147,7 @@ function routeEntries(features) {
     const pts = points(f.geometry);
     if (!pts.length) continue;
     const d = routeDetails(f.properties ?? {});
-    const key = `${d.kind}|${d.title}|${d.name}`;
+    const key = `${d.kind}|${d.closed}|${d.title}|${d.name}`;
     const bounds = boundsOf(pts);
     const [lon, lat] = pts[Math.floor(pts.length / 2)];
     const have = byRoute.get(key);

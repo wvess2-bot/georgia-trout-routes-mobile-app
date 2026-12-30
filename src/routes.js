@@ -5,7 +5,8 @@
  * @property {'road'|'trail'|'water-trail'} kind
  * @property {string} title       "Forest Road 44", or the trail's name
  * @property {string} name        the road's name, or "Trail 97"
- * @property {'passenger'|'high-clearance'|null} vehicle  what a road is kept up for
+ * @property {boolean} closed      a road closed to motor vehicles
+ * @property {'passenger'|'high-clearance'|null} vehicle  what an open road is kept up for
  * @property {string|null} vehicleText
  * @property {string|null} surface  Paved, Gravel, Dirt or Water
  * @property {number|null} miles    length of this piece
@@ -53,13 +54,15 @@ export function routeDetails(props) {
   const miles = typeof props.gis_miles === 'number' ? Math.round(props.gis_miles * 10) / 10 : null;
   if (props.kind === 'road') {
     const level = parseInt(clean(props.oper_maint_level), 10);
-    const vehicle = level >= 3 ? 'passenger' : level === 2 ? 'high-clearance' : null;
+    const closed = props.closed === true;
+    const vehicle = closed ? null : level >= 3 ? 'passenger' : level === 2 ? 'high-clearance' : null;
     return {
       kind: 'road',
       title: clean(props.id) ? `Forest Road ${clean(props.id)}` : 'Forest road',
       name: tidy(clean(props.name)),
+      closed,
       vehicle,
-      vehicleText: vehicle === 'passenger' ? 'Suitable for passenger cars' : vehicle === 'high-clearance' ? 'High-clearance vehicles only' : null,
+      vehicleText: closed ? 'Closed to motor vehicles' : vehicle === 'passenger' ? 'Suitable for passenger cars' : vehicle === 'high-clearance' ? 'High-clearance vehicles only' : null,
       surface: surface(clean(props.surface_type)),
       miles,
       uses: [],
@@ -70,6 +73,7 @@ export function routeDetails(props) {
     kind: clean(props.trail_type).toUpperCase() === 'WATER' ? 'water-trail' : 'trail',
     title: tidy(clean(props.trail_name)) || (number ? `Trail ${number}` : 'Trail'),
     name: number ? `Trail ${number}` : '',
+    closed: false,
     vehicle: null,
     vehicleText: null,
     surface: surface(clean(props.trail_surface)),

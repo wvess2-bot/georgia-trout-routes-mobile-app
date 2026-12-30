@@ -80,7 +80,7 @@ const todayKey = () => {
 // ---------- map ----------
 
 const savedView = readJson('ga-trout-view', { lat: 34.75, lon: -84.0, zoom: 9 });
-const layerPrefs = { streams: true, stocked: true, roads: true, trails: true, land: true, gauges: true, access: true, pins: true, basemap: 'topo', ...readJson('ga-trout-layers', {}) };
+const layerPrefs = { streams: true, stocked: true, roads: true, closedRoads: true, trails: true, land: true, gauges: true, access: true, pins: true, basemap: 'topo', ...readJson('ga-trout-layers', {}) };
 
 const map = L.map('map', {
   center: [savedView.lat, savedView.lon], zoom: savedView.zoom, minZoom: 6, maxZoom: 17,
@@ -127,8 +127,9 @@ const streamLayers = new Map();
 /** The unselected line weight of whatever is selected. @type {() => number} */ let selectedWeight = () => 0;
 /** Forest roads and trails appear from this zoom in. */
 const ROUTES_MIN_ZOOM = 11;
-const ROUTE_WEIGHT = { road: 3, trail: 2.2 };
+const ROUTE_WEIGHT = { road: 3, closed: 2.6, trail: 2.2 };
 /** @type {L.GeoJSON|null} */ let roadLayer = null;
+/** @type {L.GeoJSON|null} */ let closedRoadLayer = null;
 /** @type {L.GeoJSON|null} */ let trailLayer = null;
 /** Finds the map line for a road or trail piece from the snapshot. @type {Map<any, L.Path>} */
 const routeLayers = new Map();
@@ -394,14 +395,19 @@ function selectStream(layer, weight = streamWeight) {
 
 // ---------- forest roads and trails ----------
 
+/** Which map layer a road or trail record belongs to. @param {any} props @returns {'road'|'closed'|'trail'} */
+const routeKind = (props) => (props.kind !== 'road' ? 'trail' : props.closed ? 'closed' : 'road');
+
 /** @param {any} routes  the snapshot's roads and trails */
 function buildRoutes(routes) {
-  /** @param {'road'|'trail'} kind */
-  const build = (kind) => L.geoJSON(/** @type {any} */ ({ type: 'FeatureCollection', features: routes.features.filter((/** @type {any} */ f) => f.properties.kind === kind) }), {
+  /** @param {'road'|'closed'|'trail'} kind */
+  const build = (kind) => L.geoJSON(/** @type {any} */ ({ type: 'FeatureCollection', features: routes.features.filter((/** @type {any} */ f) => routeKind(f.properties) === kind) }), {
     pane: 'streams', bubblingMouseEvents: false,
     style: (f) => (kind === 'road'
       ? { renderer: streamRenderer, color: '#7a4a1e', weight: ROUTE_WEIGHT.road, opacity: 0.9, dashArray: routeDetails(f?.properties).vehicle === 'high-clearance' ? '7 6' : undefined }
-      : { renderer: streamRenderer, color: '#1b1b1b', weight: ROUTE_WEIGHT.trail, opacity: 0.85, dashArray: '2 6', lineCap: 'round' }),
+      : kind === 'closed'
+        ? { renderer: streamRenderer, color: '#5f5f5f', weight: ROUTE_WEIGHT.closed, opacity: 0.9, dashArray: '9 4 2 4' }
+        : { renderer: streamRenderer, color: '#1b1b1b', weight: ROUTE_WEIGHT.trail, opacity: 0.85, dashArray: '2 6', lineCap: 'round' }),
     onEachFeature: (f, layer) => {
       routeLayers.set(f, /** @type {L.Path} */ (layer));
       layer.on('click', (/** @type {any} */ e) => {
@@ -412,6 +418,7 @@ function buildRoutes(routes) {
     },
   });
   roadLayer = build('road');
+  closedRoadLayer = build('closed');
   trailLayer = build('trail');
   showRoutes();
 }
@@ -419,7 +426,7 @@ function buildRoutes(routes) {
 /** Roads and trails are only drawn zoomed in, and always underneath the streams. */
 function showRoutes() {
   const near = map.getZoom() >= ROUTES_MIN_ZOOM;
-  for (const [id, layer] of /** @type {const} */ ([['roads', roadLayer], ['trails', trailLayer]])) {
+  for (const [id, layer] of /** @type {const} */ ([['roads', roadLayer], ['closedRoads', closedRoadLayer], ['trails', trailLayer]])) {
     if (!layer) continue;
     const want = near && layerPrefs[id];
     if (want === map.hasLayer(layer)) continue;
@@ -440,8 +447,9 @@ function showRoute(props, point) {
     : '<p class="small">The Forest Service lists no managed uses for this trail.</p>';
   openSheet(`
     <h2>${esc(road && d.name ? `${d.title} · ${d.name}` : d.title)}</h2>
-    <p class="sub">${road ? 'Forest Service road' : d.kind === 'water-trail' ? `Forest Service water trail${d.name ? ` · ${esc(d.name)}` : ''}` : `Forest Service trail${d.name ? ` · ${esc(d.name)}` : ''}`}</p>
+    <p class="sub">${road ? (d.closed ? 'Forest Service road · closed to vehicles' : 'Forest Service road') : d.kind === 'water-trail' ? `Forest Service water trail${d.name ? ` · ${esc(d.name)}` : ''}` : `Forest Service trail${d.name ? ` · ${esc(d.name)}` : ''}`}</p>
     ${d.vehicleText ? `<div class="badges"><span class="badge ${d.vehicle === 'passenger' ? 'public' : 'private'}">${esc(d.vehicleText)}</span></div>` : ''}
+    ${d.closed ? '<p class="small">The Forest Service lists this road as closed to public motor vehicles; many are gated. Such roads are usually open to walk, but obey any posted closure and do not block the gate when you park.</p>' : ''}
     ${facts ? `<p>${esc(facts)}</p>` : ''}${uses}
     <h3>Land at this spot</h3>${landHtml(landIndex.at(point))}
     <div class="row"><button type="button" class="plain" id="pin-from-route">Drop a pin here</button></div>
@@ -799,7 +807,7 @@ function showLayers() {
   const check = (id, label) => `<label class="check"><input type="checkbox" data-layer="${id}" ${/** @type {any} */ (layerPrefs)[id] ? 'checked' : ''}>${label}</label>`;
   const content = openSheet(`<h2>Layers</h2>
     <div class="types" id="basemaps">${Object.entries(BASEMAPS).map(([id, b]) => `<button type="button" data-basemap="${id}" class="${layerPrefs.basemap === id ? 'on' : ''}">${b.label}</button>`).join('')}</div>
-    ${check('streams', 'Trout streams')}${check('stocked', 'Recently stocked')}${check('roads', 'Forest roads (zoom in to see)')}${check('trails', 'Forest trails (zoom in to see)')}${check('land', 'Public land')}${check('gauges', 'Stream gauges')}${check('access', 'Access points (zoom in to see)')}${check('pins', 'My pins')}
+    ${check('streams', 'Trout streams')}${check('stocked', 'Recently stocked')}${check('roads', 'Forest roads (zoom in to see)')}${check('closedRoads', 'Gated forest roads, closed to vehicles (zoom in to see)')}${check('trails', 'Forest trails (zoom in to see)')}${check('land', 'Public land')}${check('gauges', 'Stream gauges')}${check('access', 'Access points (zoom in to see)')}${check('pins', 'My pins')}
     <h3>Key</h3>
     <p><span class="key"></span>Designated trout stream</p>
     <p><span class="key special"></span>Special regulations</p>
@@ -808,6 +816,7 @@ function showLayers() {
     <p><span class="key stocked-fortnight"></span>Stocked 8 to 14 days ago</p>
     <p><span class="key road"></span>Forest road, passenger cars</p>
     <p><span class="key road rough"></span>Forest road, high clearance only</p>
+    <p><span class="key road gated"></span>Forest road closed to motor vehicles</p>
     <p><span class="key trail"></span>Forest trail</p>
     <p><span class="key forest"></span>National Forest</p>
     <p><span class="key land"></span>DNR land: WMAs, state parks and others</p>
@@ -1025,10 +1034,11 @@ function goTo(r) {
     map.setView(at, Math.max(map.getZoom(), 15), { animate: false });
     showAccess(r.ref.properties, r.center);
   } else if (r.kind === 'road' || r.kind === 'trail') {
-    need(r.kind === 'road' ? 'roads' : 'trails');
+    const layerKind = routeKind(r.ref.properties);
+    need(layerKind === 'road' ? 'roads' : layerKind === 'closed' ? 'closedRoads' : 'trails');
     if (map.getZoom() < ROUTES_MIN_ZOOM) map.setView(at, ROUTES_MIN_ZOOM, { animate: false });
     showRoutes();
-    const weight = ROUTE_WEIGHT[r.kind];
+    const weight = ROUTE_WEIGHT[layerKind];
     selectStream(routeLayers.get(r.ref) ?? null, () => weight);
     showRoute(r.ref.properties, r.center);
   } else if (r.kind === 'gauge') {

@@ -14,6 +14,7 @@
 - **Recency**: whether a stocked stretch was stocked in the last 7 days, 8 to 14 days ago, or earlier.
 - **Search result**: one named thing search found: a stream, land unit, access point, gauge or pin.
 - **Forest road**: a US Forest Service road open to vehicles, kept up either for passenger cars or for high-clearance vehicles only.
+- **Closed road**: a forest road the Forest Service lists as closed to public motor vehicles; often gated.
 - **Forest trail**: a US Forest Service trail, with the uses it is managed for.
 - **Route**: a forest road or forest trail.
 - **Access point**: a boat ramp, accessible fishing site or WMA parking area from DNR.
