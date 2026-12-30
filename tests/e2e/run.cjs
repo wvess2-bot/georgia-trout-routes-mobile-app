@@ -168,6 +168,25 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
   await page.reload();
   await page.waitForSelector('.gauge-icon', { timeout: 30000 });
   await page.waitForTimeout(4000);
+  await step('stream card shows rain and the forecast', async () => {
+    await page.tap('#btn-menu');
+    await page.tap('#open-today');
+    await page.tap('button[data-drive="0"]');
+    await page.waitForSelector('button[data-today]', { timeout: 8000 });
+    const list = await page.innerText('#sheet-body');
+    console.log('      today:', JSON.stringify(list.split('\n').filter((l) => /^\d+\. /.test(l)).slice(0, 5)));
+    if (!/Delayed harvest in season|Stocked|Flow near normal/.test(list)) throw new Error('no reasons shown');
+    await shot('25-today');
+    await page.tap('button[data-today]');
+    await page.waitForSelector('#sheet-body .forecast', { timeout: 20000 });
+    const card = await page.innerText('#sheet-body');
+    console.log('      weather:', JSON.stringify(card.match(/Rain,[^\n]*/)?.[0]), JSON.stringify(card.match(/National Weather Service[^\n]*/)?.[0]));
+    if (!/Rain, /.test(card)) throw new Error('no rain line');
+    await page.evaluate(() => document.querySelector('#sheet-body .forecast').scrollIntoView({ block: 'center' }));
+    await shot('26-weather');
+    await page.tap('#sheet-close');
+  });
+
   await step('filters pick out matching streams', async () => {
     await page.tap('#btn-filter');
     await page.check('input[data-filter="dh"]');

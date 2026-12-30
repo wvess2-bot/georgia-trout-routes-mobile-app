@@ -148,3 +148,8 @@ streams and land still work without signal.
 - **Weekends since stocking**: each stocked stretch shows days and weekends since it was stocked, and a filter picks streams stocked in the last 14 days with no weekend since. It is a rough stand-in for fishing pressure.
 - **Little-known creeks**: a filter for 15 small creeks the notes research found little written about, flagged in `scripts/merge-notes.mjs`.
 - **Not built**: crowding from Google Maps "popular times". Google offers no way for an app to read it, and collecting it over time would need a server.
+
+## Addition: where to fish today, and weather (2026-12-30)
+
+- **Where to fish today** (Menu, and the top of the Filter panel) ranks streams within 25, 50 or 100 straight-line miles, or anywhere. It favours stocking in the last 14 days with few weekends since, delayed-harvest water in season (1 Nov to 14 May) and flow near normal; it marks down ungauged streams after an inch or more of rain in three days and leaves out water of 68°F or warmer. Streams with nothing going for them are left out. Rules live in `src/today.js`.
+- **Weather** on stream cards: rain over the last three full days at the nearest USGS rain gauge within 30 km (one request for all of north Georgia, kept for an hour), and the National Weather Service forecast for the spot (next four periods, kept for an hour per area). Rules live in `src/weather.js`.

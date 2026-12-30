@@ -9,6 +9,8 @@ import { createSearch } from './search.js';
 import { routeDetails } from './routes.js';
 import { createNotes } from './notes.js';
 import { FILTERS, conditions, matches } from './filters.js';
+import { parseRain, rainNear, forecastUrl, parseForecast } from './weather.js';
+import { rankStreams } from './today.js';
 
 const USGS = 'https://api.waterdata.usgs.gov';
 const GEORGIA_BBOX = '-85.7,30.3,-80.7,35.1';
@@ -21,6 +23,10 @@ const STATUS_WORDS = { below: 'Below normal', near: 'Near normal', above: 'Above
 const READINGS_MAX_AGE_MS = 15 * 60 * 1000;
 const STOCKED_URL = 'https://services6.arcgis.com/9QlSLDqa0P1cHLhu/arcgis/rest/services/Recently_Stocked_Streams/FeatureServer/0/query?where=1%3D1&outFields=Name,LastStock&f=geojson&geometryPrecision=5';
 const STOCKED_MAX_AGE_MS = 3 * 60 * 60 * 1000;
+// Daily rain totals at USGS rain gauges across north Georgia, last four days.
+const RAIN_URL = `${USGS}/ogcapi/v0/collections/daily/items?f=json&parameter_code=00045&statistic_id=00006&bbox=-85.7,33.5,-82.5,35.1&time=P4D&limit=3000&properties=monitoring_location_id,value,time`;
+const WEATHER_MAX_AGE_MS = 60 * 60 * 1000;
+const NWS = 'https://api.weather.gov';
 const STOCKING_REPORT_URL = 'https://georgiawildlife.com/sites/default/files/wrd/pdf/trout/Weekly_Stocking_Report.pdf';
 
 // ---------- small helpers ----------
@@ -557,6 +563,7 @@ function showStream(props, point) {
     <p class="sub">${d.basin ? `${esc(d.basin)} basin` : 'Georgia DNR trout stream'}</p>
     <div class="badges">${badges}</div>
     ${lastStocked ? `<h3>Stocking</h3><p>Last stocked <b>${esc(stockedWhen(lastStocked))}</b><br><span class="small">DNR lists this stretch as ${esc(lastStocked.name)}.</span></p>` : ''}
+    <h3>Weather</h3>${rainHtml(point)}<div id="forecast"><p class="small">Loading the forecast…</p></div>
     <h3>Regulation</h3>${reg}
     ${noteHtml}${regLink ? `<p class="small"><a href="${esc(regLink)}" target="_blank" rel="noopener">Full rules in the Georgia regulations</a> (needs a connection)</p>` : ''}
     <h3>Land at this spot</h3>${landHtml(landIndex.at(point))}
@@ -565,6 +572,7 @@ function showStream(props, point) {
     <div class="row"><button type="button" class="plain" id="pin-this">Drop a pin here</button></div>
     ${notice}`);
   reveal(point);
+  fillForecast(point);
   if (near) el('open-gauge').addEventListener('click', () => { map.panTo([near.gauge.lat, near.gauge.lon]); showGauge(near.gauge); });
   el('pin-this').addEventListener('click', () => showPinForm(point));
 }
@@ -957,7 +965,8 @@ function showMenu(message) {
   const pinCount = pins.list().length;
   const content = openSheet(`<h2>Georgia Trout Map</h2>
     ${message ? `<div class="card">${esc(message)}</div>` : ''}
-    <div class="row"><button type="button" class="primary" id="open-stocking">Stocking</button><button type="button" class="plain" id="open-search">Search</button></div>
+    <div class="row"><button type="button" class="primary" id="open-today">Where to fish today</button></div>
+    <div class="row"><button type="button" class="plain" id="open-stocking">Stocking</button><button type="button" class="plain" id="open-search">Search</button></div>
     <h3>Offline areas</h3>
     ${list.length ? list.map((a) => `<div class="card"><div class="row"><div class="grow"><b>${esc(a.name)}</b><br><span class="small">${fmtMb(a.bytes)} · saved ${new Date(a.date).toLocaleDateString()}</span></div><button type="button" class="plain" data-open="${a.id}">Open</button><button type="button" class="plain danger" data-delete="${a.id}">Delete</button></div></div>`).join('') : '<p class="small">No areas saved. Move the map to where you will fish, then save it so the map works without signal.</p>'}
     <div class="row"><button type="button" class="primary" id="save-area">Save the area on screen</button></div>
@@ -965,10 +974,11 @@ function showMenu(message) {
     <p class="small">${pinCount} pin${pinCount === 1 ? '' : 's'} on this phone. They are not stored anywhere else, so keep a backup.</p>
     <div class="row"><button type="button" class="plain" id="pins-backup" ${pinCount ? '' : 'disabled'}>Back up my pins</button><button type="button" class="plain" id="pins-restore">Restore from backup</button></div>
     <h3>About the data</h3>
-    <p class="small">Trout streams, public land and access points: Georgia DNR Wildlife Resources Division, copied ${esc(meta.snapshotDate ?? 'at build time')}. Forest roads and trails: US Forest Service, same date. Stocking: Georgia DNR, live${stockedAt ? `, last read ${ago(stockedAt)}` : ''}. Gauges: USGS Water Data, live${readingsAt ? `, last read ${ago(readingsAt)}` : ''}. Basemap: USGS The National Map. Private land ownership is not shown; Georgia has no public statewide parcel map.</p>
+    <p class="small">Trout streams, public land and access points: Georgia DNR Wildlife Resources Division, copied ${esc(meta.snapshotDate ?? 'at build time')}. Forest roads and trails: US Forest Service, same date. Stocking: Georgia DNR, live${stockedAt ? `, last read ${ago(stockedAt)}` : ''}. Rain: USGS rain gauges, daily totals. Forecast: National Weather Service. Gauges: USGS Water Data, live${readingsAt ? `, last read ${ago(readingsAt)}` : ''}. Basemap: USGS The National Map. Private land ownership is not shown; Georgia has no public statewide parcel map.</p>
     <div class="row"><button type="button" class="plain" id="refresh">Refresh gauge readings</button></div>
     ${notice}`);
   el('save-area').addEventListener('click', showSaveArea);
+  el('open-today').addEventListener('click', showToday);
   el('open-stocking').addEventListener('click', showStockingList);
   el('open-search').addEventListener('click', openSearch);
   el('pins-backup').addEventListener('click', backupPins);
@@ -1025,8 +1035,8 @@ function fixedFacts(f) {
 /** @param {{gauge: {id: string}, relation: string}|null} near */
 const conditionsAt = (near) => conditions(near && { relation: near.relation, flowCfs: readings.get(near.gauge.id)?.flowCfs, normals: normalsToday(near.gauge.id), waterTempF: readings.get(near.gauge.id)?.waterTempF });
 
-/** @param {any} f @returns {import('./filters.js').StreamFacts} */
-function streamFacts(f) {
+/** The latest stocking on a stream piece, if DNR lists one. @param {any} f */
+function stockedHit(f) {
   const fixed = fixedFacts(f);
   /** @type {import('./stocking.js').StockedStretch|null} */
   let hit = null;
@@ -1035,6 +1045,13 @@ function streamFacts(f) {
     const found = near.length ? stockedNear(p, near) : null;
     if (found && (!hit || found.daysAgo < hit.daysAgo)) hit = found;
   }
+  return hit;
+}
+
+/** @param {any} f @returns {import('./filters.js').StreamFacts} */
+function streamFacts(f) {
+  const fixed = fixedFacts(f);
+  const hit = stockedHit(f);
   return { stocked: hit?.recency ?? null, weekends: hit?.weekends ?? null, conditions: conditionsAt(fixed.gauge), hasNotes: !!streamNotes.for(f.properties.Name ?? '', f.properties.Basin ?? ''), quiet: streamNotes.for(f.properties.Name ?? '', f.properties.Basin ?? '')?.quiet === true, kind: f.properties.kind };
 }
 
@@ -1067,6 +1084,7 @@ function showFilters() {
   const list = [...byStream.values()].sort((a, b) => a.miles - b.miles);
   const shown = list.slice(0, 40);
   const content = openSheet(`<h2>Filter streams</h2>
+    <div class="row"><button type="button" class="primary" id="filters-today">Where to fish today</button></div>
     <p class="small">Streams that pass every ticked filter stay bright; the rest fade.</p>
     ${FILTERS.map((f) => `<label class="check"><input type="checkbox" data-filter="${f.id}" ${activeFilters.includes(f.id) ? 'checked' : ''}>${f.label}</label>`).join('')}
     ${activeFilters.length ? `<div class="row"><button type="button" class="plain" id="clear-filters">Clear filters</button></div>
@@ -1085,20 +1103,137 @@ function showFilters() {
   });
   content.addEventListener('click', (e) => {
     const target = /** @type {HTMLElement} */ (e.target);
+    if (target.closest('#filters-today')) { showToday(); return; }
     if (target.closest('#clear-filters')) { activeFilters = []; writeJson('ga-trout-filters', activeFilters); applyFilters(); showFilters(); return; }
     const b = /** @type {HTMLElement|null} */ (target.closest('button[data-match]'));
     const pick = b && shown[Number(b.dataset.match)];
     if (!pick) return;
-    const mid = fixedFacts(pick.f).mid;
-    following = false;
-    el('btn-locate').classList.remove('on');
-    map.setView([mid.lat, mid.lon], Math.max(map.getZoom(), 13), { animate: false });
-    if (!layerPrefs.streams) { layerPrefs.streams = true; writeJson('ga-trout-layers', layerPrefs); applyLayers(); }
-    selectStream(streamLayers.get(pick.f) ?? null);
-    showStream(pick.f.properties, mid);
+    jumpToStream(pick.f);
   });
 }
 el('btn-filter').addEventListener('click', showFilters);
+
+/** Moves the map to a stream piece and opens its card. @param {any} f */
+function jumpToStream(f) {
+  const mid = fixedFacts(f).mid;
+  following = false;
+  el('btn-locate').classList.remove('on');
+  map.setView([mid.lat, mid.lon], Math.max(map.getZoom(), 13), { animate: false });
+  if (!layerPrefs.streams) { layerPrefs.streams = true; writeJson('ga-trout-layers', layerPrefs); applyLayers(); }
+  selectStream(streamLayers.get(f) ?? null);
+  showStream(f.properties, mid);
+}
+
+// ---------- weather ----------
+
+/** @type {import('./weather.js').RainGauge[]} */ let rain = [];
+/** @type {number|null} */ let rainAt = null;
+
+function restoreCachedRain() {
+  const cached = readJson('ga-trout-rain', null);
+  if (!Array.isArray(cached?.data)) return;
+  rain = cached.data;
+  rainAt = cached.t;
+}
+
+async function loadRain() {
+  try {
+    const fresh = parseRain(await getJson(RAIN_URL));
+    if (!fresh.length) throw new Error('no rain gauges');
+    rain = fresh;
+    rainAt = Date.now();
+    writeJson('ga-trout-rain', { t: rainAt, data: rain });
+  } catch { /* offline or USGS unavailable: keep the last copy */ }
+}
+
+const shortDay = (/** @type {string} */ date) => new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+/** Rain over the last few days at the nearest rain gauge. @param {{lat: number, lon: number}} point */
+function rainHtml(point) {
+  const near = rainNear(point, rain);
+  if (!near) return `<p class="small">${rain.length ? 'No rain gauge within 19 miles.' : 'Recent rain not loaded yet.'}</p>`;
+  const wet = near.days.filter((d) => d.inches >= 0.01);
+  return `<p>Rain, ${esc(shortDay(near.from))} to ${esc(shortDay(near.to))}: <b>${near.inches ? `${near.inches.toFixed(2)} in` : 'none'}</b>${wet.length && near.days.length > 1 ? ` <span class="small">(${wet.map((d) => `${esc(shortDay(d.date))} ${d.inches.toFixed(2)}`).join(', ')})</span>` : ''}<br>
+    <span class="small">USGS rain gauge ${(near.km / 1.609344).toFixed(near.km < 16 ? 1 : 0)} mi away${rainAt ? `, read ${ago(rainAt)}` : ''}. Today's rain is not counted yet.</span></p>`;
+}
+
+/** Forecasts already fetched, by rounded position. @type {Record<string, {t: number, place: string, periods: import('./weather.js').ForecastPeriod[]}>} */
+const forecasts = readJson('ga-trout-forecasts', {});
+
+/** @param {{lat: number, lon: number}} point */
+async function forecastFor(point) {
+  const key = `${point.lat.toFixed(1)},${point.lon.toFixed(1)}`;
+  const had = forecasts[key];
+  if (had && Date.now() - had.t < WEATHER_MAX_AGE_MS) return had;
+  try {
+    const spot = await getJson(`${NWS}/points/${point.lat.toFixed(4)},${point.lon.toFixed(4)}`);
+    const url = forecastUrl(spot);
+    if (!url) throw new Error('no forecast address');
+    const periods = parseForecast(await getJson(url), 4);
+    if (!periods.length) throw new Error('empty forecast');
+    const place = spot?.properties?.relativeLocation?.properties?.city;
+    forecasts[key] = { t: Date.now(), place: typeof place === 'string' ? place : '', periods };
+    // Keep only the newest few so storage does not fill up.
+    for (const old of Object.keys(forecasts).sort((a, b) => forecasts[b].t - forecasts[a].t).slice(12)) delete forecasts[old];
+    writeJson('ga-trout-forecasts', forecasts);
+    return forecasts[key];
+  } catch {
+    return had ?? null;
+  }
+}
+
+/** Fills the forecast into the open stream card. @param {{lat: number, lon: number}} point */
+async function fillForecast(point) {
+  const mine = sheetToken;
+  const f = await forecastFor(point);
+  const box = document.getElementById('forecast');
+  if (sheetToken !== mine || !box) return;
+  box.innerHTML = f
+    ? `<div class="forecast">${f.periods.map((p) => `<div><b>${esc(p.name)}</b><span>${p.tempF === null ? '' : `${p.daytime ? 'High' : 'Low'} ${p.tempF}°F`}</span><span>${esc(p.summary)}${p.rainChance ? ` · ${p.rainChance}% rain` : ''}</span></div>`).join('')}</div>
+      <p class="small">National Weather Service forecast${f.place ? ` near ${esc(f.place)}` : ''}, read ${ago(f.t)}.</p>`
+    : '<p class="small">The forecast needs a connection.</p>';
+}
+
+// ---------- where to fish today ----------
+
+const DRIVES = [25, 50, 100, 0];
+/** Straight-line miles to look within; 0 means anywhere. @type {number} */
+let driveMiles = DRIVES.includes(readJson('ga-trout-drive', 50)) ? readJson('ga-trout-drive', 50) : 50;
+const localDay = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+
+function showToday() {
+  const here = meMarker ? meMarker.getLatLng() : map.getCenter();
+  /** @type {Map<string, any>} */
+  const pieces = new Map();
+  /** @type {import('./today.js').Candidate[]} */
+  const candidates = [];
+  for (const f of streamLayers.keys()) {
+    if (!f.properties.Name) continue;
+    const fixed = fixedFacts(f);
+    const miles = distanceMiles({ lat: here.lat, lon: here.lng }, fixed.mid);
+    if (driveMiles && miles > driveMiles) continue;
+    const hit = stockedHit(f);
+    const miles1 = Math.round(miles * 10) / 10;
+    pieces.set(`${f.properties.Name}|${f.properties.Basin}|${miles1}`, f);
+    candidates.push({ name: f.properties.Name, basin: f.properties.Basin ?? '', miles: miles1, stocked: hit && { daysAgo: hit.daysAgo, weekends: hit.weekends }, conditions: conditionsAt(fixed.gauge), kind: f.properties.kind, hasNotes: !!streamNotes.for(f.properties.Name, f.properties.Basin ?? ''), rainInches: rainNear(fixed.mid, rain)?.inches ?? null });
+  }
+  const ranked = rankStreams(candidates, { today: localDay(), maxMiles: driveMiles || Infinity }).slice(0, 15);
+  const content = openSheet(`<h2>Where to fish today</h2>
+    <p class="sub">Best bets ${driveMiles ? `within ${driveMiles} miles of` : 'anywhere, nearest to'} ${meMarker ? 'you' : 'the middle of the map'}</p>
+    <div class="drives">${DRIVES.map((m) => `<button type="button" class="drive ${m === driveMiles ? 'on' : ''}" data-drive="${m}">${m ? `${m} mi` : 'Any'}</button>`).join('')}</div>
+    ${ranked.map((r, i) => `<button type="button" class="card" data-today="${i}"><b>${i + 1}. ${esc(r.name)}</b> <span class="small">· ${r.miles < 10 ? r.miles.toFixed(1) : Math.round(r.miles)} mi</span><br><span class="small">${r.reasons.map(esc).join(' · ')}</span></button>`).join('')}
+    ${ranked.length ? '' : '<p class="small">Nothing stands out in this range today. Try a longer drive.</p>'}
+    <p class="notice">A rough ranking, not a promise. It favours recent stocking with few weekends since, delayed-harvest water in season, and flow near normal on the stream's gauge; it marks down ungauged streams after an inch or more of rain and leaves out water of 68°F or warmer. Miles are in a straight line, not by road. ${meMarker ? '' : 'Tap the locate button first to rank from where you are. '}Stocking${stockedAt ? ` read ${ago(stockedAt)}` : ' not loaded'}; gauges${readingsAt ? ` ${ago(readingsAt)}` : ' not loaded'}; rain${rainAt ? ` ${ago(rainAt)}` : ' not loaded'}.</p>`);
+  content.addEventListener('click', (e) => {
+    const target = /** @type {HTMLElement} */ (e.target);
+    const chip = /** @type {HTMLElement|null} */ (target.closest('button[data-drive]'));
+    if (chip) { driveMiles = Number(chip.dataset.drive); writeJson('ga-trout-drive', driveMiles); showToday(); return; }
+    const b = /** @type {HTMLElement|null} */ (target.closest('button[data-today]'));
+    const pick = b && ranked[Number(b.dataset.today)];
+    const f = pick && pieces.get(`${pick.name}|${pick.basin}|${pick.miles}`);
+    if (f) jumpToStream(f);
+  });
+}
 
 // ---------- search ----------
 
@@ -1209,14 +1344,17 @@ showLayer('pins', pinGroup);
 drawPins();
 restoreCachedReadings();
 restoreCachedStocked();
+restoreCachedRain();
+loadRain();
 loadSnapshot().then(() => { paintGauges(); updateStatus(); applyFilters(); loadReadings().then(() => { if (activeFilters.length) applyFilters(); }); loadStocked(); }).catch(() => flash('Could not load the map data. Check your connection and reopen the app.'));
 
-window.addEventListener('online', () => { updateStatus(); loadReadings(); loadStocked(); });
+window.addEventListener('online', () => { updateStatus(); loadReadings(); loadStocked(); loadRain(); });
 window.addEventListener('offline', updateStatus);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   if (readingsAt === null || Date.now() - readingsAt > READINGS_MAX_AGE_MS) loadReadings();
   if (stockedAt === null || Date.now() - stockedAt > STOCKED_MAX_AGE_MS) loadStocked(); else drawStocked();
+  if (rainAt === null || Date.now() - rainAt > WEATHER_MAX_AGE_MS) loadRain();
 });
 setInterval(() => { if (document.visibilityState === 'visible') loadReadings(); }, READINGS_MAX_AGE_MS);
 
