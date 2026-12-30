@@ -138,12 +138,14 @@ await write('routes.geojson', collection([
 
 // Gauges that report flow, with their names.
 const latest = await usgsItems(`${USGS}/ogcapi/v0/collections/latest-continuous/items?bbox=${GEORGIA_BBOX}&parameter_code=00060&limit=5000&properties=monitoring_location_id&f=json`);
-const named = await usgsItems(`${USGS}/ogcapi/v0/collections/monitoring-locations/items?bbox=${GEORGIA_BBOX}&site_type_code=ST&limit=10000&properties=monitoring_location_name&f=json`);
+const named = await usgsItems(`${USGS}/ogcapi/v0/collections/monitoring-locations/items?bbox=${GEORGIA_BBOX}&site_type_code=ST&limit=10000&properties=monitoring_location_name,hydrologic_unit_code&f=json`);
 const names = new Map(named.map((f) => [f.id, f.properties.monitoring_location_name]));
+// The hydrologic unit says which river basin a gauge is in.
+const hucs = new Map(named.map((f) => [f.id, f.properties.hydrologic_unit_code]));
 const round5 = (/** @type {number} */ n) => Math.round(n * 1e5) / 1e5;
 const gauges = latest.filter((f) => f.geometry).map((f) => {
   const id = f.properties.monitoring_location_id;
-  return { id, name: names.get(id) ?? id, lat: round5(f.geometry.coordinates[1]), lon: round5(f.geometry.coordinates[0]) };
+  return { id, name: names.get(id) ?? id, huc: hucs.get(id) ?? undefined, lat: round5(f.geometry.coordinates[1]), lon: round5(f.geometry.coordinates[0]) };
 }).sort((a, b) => a.id.localeCompare(b.id));
 await write('gauges.json', gauges);
 

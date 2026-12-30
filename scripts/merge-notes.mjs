@@ -1,0 +1,19 @@
+// Merges researched stream notes (one JSON file per batch) into data/stream-notes.json.
+// Run with: node scripts/merge-notes.mjs <compiled-date> <batch.json>...
+import { readFile, writeFile } from 'node:fs/promises';
+
+const [compiled, ...files] = process.argv.slice(2);
+const streams = JSON.parse(await readFile(new URL('../data/trout-streams.geojson', import.meta.url), 'utf8'));
+const known = new Set(streams.features.map((/** @type {any} */ f) => `${f.properties.Name}|${f.properties.Basin}`));
+const notes = [];
+for (const file of files) {
+  for (const n of JSON.parse(await readFile(file, 'utf8'))) {
+    if (!known.has(`${n.name}|${n.basin}`)) { console.log(`skipped, not a mapped trout stream: ${n.name} (${n.basin})`); continue; }
+    const bullets = (n.bullets ?? []).map((/** @type {string} */ b) => String(b).trim()).filter(Boolean);
+    if (!bullets.length) { console.log(`skipped, no notes: ${n.name}`); continue; }
+    notes.push({ name: n.name, basin: n.basin, bullets, sources: (n.sources ?? []).map((/** @type {any} */ s) => ({ title: s.title, url: s.url, year: s.year ?? null })) });
+  }
+}
+notes.sort((a, b) => a.name.localeCompare(b.name));
+await writeFile(new URL('../data/stream-notes.json', import.meta.url), JSON.stringify({ compiled, notes }));
+console.log(`${notes.length} streams with notes`);

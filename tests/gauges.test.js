@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { parseLatest, parseNormals, parseTrend, flowStatus, nearestGauge } from '../src/gauges.js';
+import { parseLatest, parseNormals, parseTrend, flowStatus, nearestGauge, basinOfHuc, streamGauge } from '../src/gauges.js';
 
 /** @param {string} name */
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
@@ -78,5 +78,63 @@ describe('nearest gauge', () => {
   });
   it('returns nothing when no gauge is within 25 km', () => {
     expect(nearestGauge({ lat: 34.0, lon: -84 }, gauges)).toBeNull();
+  });
+});
+
+// Real USGS gauges around Helen and Hiawassee, with the hydrologic unit USGS files each under (2026-12-30).
+const helen = { id: 'USGS-02330450', name: 'CHATTAHOOCHEE RIVER AT HELEN, GA', lat: 34.70097, lon: -83.72925, huc: '03130001' };
+const soque = { id: 'USGS-023312495', name: 'SOQUE RIVER AT GA 197, NEAR CLARKESVILLE, GA', lat: 34.61861, lon: -83.52889, huc: '03130001' };
+const brier = { id: 'USGS-03544947', name: 'BRIER CREEK NEAR HIAWASSEE, GA', lat: 34.83482, lon: -83.70934, huc: '06020002' };
+const tallulah = { id: 'USGS-02178400', name: 'TALLULAH RIVER NEAR CLAYTON, GA', lat: 34.88997, lon: -83.53064, huc: '03060102' };
+const terrora = { id: 'USGS-02181350', name: 'TALLULAH R AT TERRORA PWRHSE, NR TALLULAH FALLS,GA', lat: 34.75028, lon: -83.405, huc: '03060102' };
+const around = [helen, soque, brier, tallulah, terrora];
+
+describe('river basin of a gauge', () => {
+  it('names the basin DNR uses for trout streams from a USGS hydrologic unit', () => {
+    expect(basinOfHuc('03130001')).toBe('Chattahoochee');
+    expect(basinOfHuc('06020002')).toBe('Tennessee');
+    expect(basinOfHuc('03060102')).toBe('Savannah');
+    expect(basinOfHuc('03150102')).toBe('Coosa');
+    expect(basinOfHuc('03150108')).toBe('Tallapoosa');
+  });
+  it('tells the Flint from the Chattahoochee, which share a larger unit', () => {
+    expect(basinOfHuc('03130005')).toBe('Flint');
+  });
+  it('gives nothing for a missing or unrecognised unit', () => {
+    expect(basinOfHuc(undefined)).toBeNull();
+    expect(basinOfHuc('03110201')).toBeNull();
+  });
+});
+
+describe('the gauge for a stream', () => {
+  it('prefers a gauge named for the stream itself', () => {
+    const g = streamGauge({ lat: 34.74, lon: -83.75 }, { name: 'Chattahoochee River', basin: 'Chattahoochee' }, around);
+    expect(g?.gauge.id).toBe('USGS-02330450');
+    expect(g?.relation).toBe('same-stream');
+  });
+  it('recognises the stream in a gauge name that abbreviates River', () => {
+    const g = streamGauge({ lat: 34.76, lon: -83.42 }, { name: 'Tallulah River', basin: 'Savannah' }, [terrora]);
+    expect(g?.relation).toBe('same-stream');
+  });
+  it('picks a same-basin gauge over a nearer one across the divide', () => {
+    // Upper Chattahoochee headwaters: Brier Creek's gauge is closer but drains to the Tennessee.
+    const spot = { lat: 34.80, lon: -83.74 };
+    expect(nearestGauge(spot, around)?.gauge.id).toBe('USGS-03544947');
+    const g = streamGauge(spot, { name: 'Low Gap Creek', basin: 'Chattahoochee' }, around);
+    expect(g?.gauge.id).toBe('USGS-02330450');
+    expect(g?.relation).toBe('same-basin');
+    expect(g?.km).toBeCloseTo(11.1, 0);
+  });
+  it('falls back to the nearest gauge and says it is in another basin', () => {
+    const g = streamGauge({ lat: 34.80, lon: -83.74 }, { name: 'Some Creek', basin: 'Coosa' }, around);
+    expect(g?.gauge.id).toBe('USGS-03544947');
+    expect(g?.relation).toBe('other-basin');
+  });
+  it('does not claim a basin for a gauge whose unit is unknown', () => {
+    const g = streamGauge({ lat: 34.70, lon: -83.73 }, { name: 'Smith Creek', basin: 'Chattahoochee' }, [{ ...helen, huc: undefined }]);
+    expect(g?.relation).toBe('unknown');
+  });
+  it('returns nothing when no gauge is within range', () => {
+    expect(streamGauge({ lat: 33.0, lon: -84 }, { name: 'X', basin: 'Coosa' }, around)).toBeNull();
   });
 });

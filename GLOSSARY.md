@@ -17,6 +17,8 @@
 - **Closed road**: a forest road the Forest Service lists as closed to public motor vehicles; often gated.
 - **Forest trail**: a US Forest Service trail, with the uses it is managed for.
 - **Route**: a forest road or forest trail.
+- **Angler notes**: short bullets about a stream, written from public web sources, with those sources listed.
+- **Basin**: the river system a stream or gauge drains to (Chattahoochee, Coosa, Savannah, Tallapoosa, Tennessee).
 - **Access point**: a boat ramp, accessible fishing site or WMA parking area from DNR.
 - **Pin**: a spot the angler saved, with a type, note and date.
 - **Snapshot**: the copy of the statewide layers committed in `data/`, made by the snapshot script.

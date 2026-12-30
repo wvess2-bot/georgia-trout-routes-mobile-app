@@ -41,6 +41,8 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
     const text = await page.innerText('#sheet-body');
     console.log('     ', JSON.stringify(text.slice(0, 600)));
     if (!/Smith Creek/.test(text) || !/Delayed harvest stream from November 1st to May 15th/.test(text)) throw new Error('wrong stream details');
+    if (!/Same river basin \(Chattahoochee\)/.test(text)) throw new Error('gauge basin not stated');
+    if (!/ANGLER NOTES/i.test(text) || !(await page.locator('#sheet-body .notes li').count())) throw new Error('no angler notes');
     // DNR's stocked layer is live, so a date only shows while this stretch is in it.
     console.log('      stocking line:', JSON.stringify((text.match(/Last stocked [^\n]+/) || ['(not in DNR\'s stocked layer right now)'])[0]));
     await shot('02-stream');
@@ -49,6 +51,10 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
     await page.tap('#open-gauge');
     await page.waitForSelector('.readings', { timeout: 5000 });
     await page.waitForSelector('svg.trend', { timeout: 20000 });
+    const href = await page.getAttribute('#sheet-body a[href*="google.com/maps/dir"]', 'href');
+    if (!/destination=34\.70\d+,-83\.72\d+/.test(href)) throw new Error('bad Google Maps link ' + href);
+    if (!/34\.70\d+, -83\.72\d+/.test(await page.innerText('#sheet-body .coords'))) throw new Error('no coordinates');
+    if (!/Chattahoochee basin/.test(await page.innerText('#sheet-body .sub'))) throw new Error('no basin on gauge');
     console.log('     ', JSON.stringify((await page.innerText('#sheet-body')).slice(0, 500)));
     await shot('03-gauge');
   });

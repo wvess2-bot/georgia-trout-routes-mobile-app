@@ -1,12 +1,13 @@
 // Map shell: Leaflet wiring and panels. Logic lives in the other modules.
 import { streamDetails } from './streams.js';
-import { parseLatest, parseNormals, parseTrend, flowStatus, nearestGauge } from './gauges.js';
+import { parseLatest, parseNormals, parseTrend, flowStatus, streamGauge, basinOfHuc } from './gauges.js';
 import { createLandIndex } from './land.js';
 import { createPinStore, PIN_TYPES } from './pins.js';
 import { planArea, createAreaStore } from './offline.js';
 import { parseStocked, stockedNear } from './stocking.js';
 import { createSearch } from './search.js';
 import { routeDetails } from './routes.js';
+import { createNotes } from './notes.js';
 
 const USGS = 'https://api.waterdata.usgs.gov';
 const GEORGIA_BBOX = '-85.7,30.3,-80.7,35.1';
@@ -47,6 +48,8 @@ function writeJson(key, value) {
 
 /** @param {unknown} s */
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** Coordinates of a spot, with links that open directions to it. @param {{lat: number, lon: number}} p */
+const directionsHtml = (p) => `<p class="where"><span class="coords">${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}</span><br><a href="https://www.google.com/maps/dir/?api=1&destination=${p.lat.toFixed(6)},${p.lon.toFixed(6)}" target="_blank" rel="noopener">Directions in Google Maps</a> · <a href="https://maps.apple.com/?daddr=${p.lat.toFixed(6)},${p.lon.toFixed(6)}" target="_blank" rel="noopener">Apple Maps</a></p>`;
 /** A feed-supplied address, only if it is a plain web link. @param {unknown} url */
 const webLink = (url) => (typeof url === 'string' && /^https?:\/\//i.test(url.trim()) ? url.trim() : null);
 /** @template {HTMLElement} T @param {string} id @returns {T} */
@@ -126,6 +129,7 @@ const streamLayers = new Map();
 /** A marker's tap area: finger-sized, so a near miss does not land on the stream line underneath. */
 const HIT = { className: 'hit', iconSize: /** @type {[number, number]} */ ([40, 40]), iconAnchor: /** @type {[number, number]} */ ([20, 20]) };
 /** @type {L.Path|null} */ let selectedStream = null;
+let streamNotes = createNotes(null);
 /** The unselected line weight of whatever is selected. @type {() => number} */ let selectedWeight = () => 0;
 /** Forest roads and trails appear from this zoom in. */
 const ROUTES_MIN_ZOOM = 11;
@@ -144,7 +148,7 @@ function showLayer(id, layer) {
 
 // ---------- data ----------
 
-/** @type {{id: string, name: string, lat: number, lon: number}[]} */ let gauges = [];
+/** @type {{id: string, name: string, lat: number, lon: number, huc?: string}[]} */ let gauges = [];
 /** @type {Map<string, L.Marker>} */ const gaugeMarkers = new Map();
 /** @type {Map<string, import('./gauges.js').GaugeReading>} */ let readings = new Map();
 /** @type {number|null} */ let readingsAt = null;
@@ -255,6 +259,7 @@ async function loadSnapshot() {
   ]);
   // Added after the first release, so an older saved copy of the app may not have it yet.
   const routes = await getJson('data/routes.geojson').catch(() => ({ features: [] }));
+  streamNotes = createNotes(await getJson('data/stream-notes.json').catch(() => null));
   meta = metaJson;
 
   landIndex = createLandIndex(land);
@@ -360,7 +365,7 @@ function showStocked(s) {
     <div class="badges"><span class="badge stocked">Stocked ${esc(stockedWhen(s))}</span></div>
     <p class="small">Tap the blue stream line for its regulations and nearest gauge.</p>
     <h3>Land at this spot</h3>${landHtml(landIndex.at(s.center))}
-    <p><a href="https://maps.apple.com/?daddr=${s.center.lat},${s.center.lon}" target="_blank" rel="noopener">Directions in Maps</a></p>
+    ${directionsHtml(s.center)}
     <p class="notice">${esc(stockedSource())}</p>`);
   reveal(s.center);
 }
@@ -455,7 +460,7 @@ function showRoute(props, point) {
     ${facts ? `<p>${esc(facts)}</p>` : ''}${uses}
     <h3>Land at this spot</h3>${landHtml(landIndex.at(point))}
     <div class="row"><button type="button" class="plain" id="pin-from-route">Drop a pin here</button></div>
-    <p><a href="https://maps.apple.com/?daddr=${point.lat},${point.lon}" target="_blank" rel="noopener">Directions in Maps</a></p>
+    ${directionsHtml(point)}
     <p class="notice">Roads and trails come from the US Forest Service, copied ${esc(meta.snapshotDate ?? 'at build time')}. Gates, seasonal closures and storm damage are not shown; check with the ranger district before a long drive.</p>`);
   el('pin-from-route').addEventListener('click', () => showPinForm(point));
   reveal(point);
@@ -508,10 +513,23 @@ function gaugeSummaryHtml(g) {
   return `<b>${esc(g.name)}</b><br><span>${flow}</span> <span class="badge ${status}">${STATUS_WORDS[status]}</span><br><span class="small">${r?.time ? `Measured ${ago(r.time)}` : 'No recent reading'}</span>`;
 }
 
+/**
+ * How a stream's gauge relates to it, in a sentence.
+ * @param {NonNullable<ReturnType<typeof streamGauge>>} near @param {{name: string, basin: string}} stream
+ */
+function gaugeRelationText(near, stream) {
+  const miles = `${(near.km * 0.621371).toFixed(1)} mi away in a straight line`;
+  const basin = basinOfHuc(near.gauge.huc);
+  if (near.relation === 'same-stream') return `${miles}. By its name this gauge is on ${stream.name}.`;
+  if (near.relation === 'same-basin') return `${miles}. Same river basin (${stream.basin}) but a different stream, so use it as a rough guide to rain and flow.`;
+  if (near.relation === 'other-basin') return `${miles}. Different river basin (${basin}); no gauge in the ${stream.basin} basin is within 15 miles, so it may not match this stream.`;
+  return `${miles}; it may be on a different stream.`;
+}
+
 /** @param {Record<string, any>} props @param {{lat: number, lon: number}} point */
 function showStream(props, point) {
   const d = streamDetails(props);
-  const near = nearestGauge(point, gauges);
+  const near = streamGauge(point, { name: d.name ?? '', basin: d.basin ?? '' }, gauges);
   const badges = [
     '<span class="badge">Designated trout stream</span>',
     d.delayedHarvest ? '<span class="badge dh">Delayed harvest</span>' : '',
@@ -519,6 +537,12 @@ function showStream(props, point) {
     d.heavilyStocked ? '<span class="badge stocked">Heavily stocked</span>' : '',
   ].join('');
   const lastStocked = stockedNear(point, stocked);
+  const note = streamNotes.for(d.name ?? '', d.basin ?? '');
+  const noteHtml = note ? `<h3>Angler notes</h3><ul class="notes">${note.bullets.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>
+    <details class="sources"><summary>Sources and caution</summary>
+      <p class="small">Written for this app from public web pages and fishing reports found by web search on ${esc(note.compiled)}; newer reports were preferred. Nobody has checked these on the water, and details such as phone numbers, closures and access can be wrong or out of date.</p>
+      ${note.sources.length ? `<ul class="small">${note.sources.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a>${s.year ? ` (${s.year})` : ''}</li>`).join('')}</ul>` : ''}
+    </details>` : '';
   const reg = d.regulationText
     ? `<div class="reg">${esc(d.regulationText)}</div>`
     : d.specialRegulation
@@ -530,10 +554,11 @@ function showStream(props, point) {
     <p class="sub">${d.basin ? `${esc(d.basin)} basin` : 'Georgia DNR trout stream'}</p>
     <div class="badges">${badges}</div>
     ${lastStocked ? `<h3>Stocking</h3><p>Last stocked <b>${esc(stockedWhen(lastStocked))}</b><br><span class="small">DNR lists this stretch as ${esc(lastStocked.name)}.</span></p>` : ''}
-    <h3>Regulation</h3>${reg}${regLink ? `<p class="small"><a href="${esc(regLink)}" target="_blank" rel="noopener">Full rules in the Georgia regulations</a> (needs a connection)</p>` : ''}
+    <h3>Regulation</h3>${reg}
+    ${noteHtml}${regLink ? `<p class="small"><a href="${esc(regLink)}" target="_blank" rel="noopener">Full rules in the Georgia regulations</a> (needs a connection)</p>` : ''}
     <h3>Land at this spot</h3>${landHtml(landIndex.at(point))}
     <h3>Nearest gauge</h3>
-    ${near ? `<button type="button" class="card" id="open-gauge">${gaugeSummaryHtml(near.gauge)}<br><span class="small">${(near.km * 0.621371).toFixed(1)} mi away in a straight line; it may be on a different stream.</span></button>` : '<p class="small">No USGS gauge within 15 miles.</p>'}
+    ${near ? `<button type="button" class="card" id="open-gauge">${gaugeSummaryHtml(near.gauge)}<br><span class="small">${esc(gaugeRelationText(near, { name: d.name ?? 'this stream', basin: d.basin ?? '' }))}</span></button>` : '<p class="small">No USGS gauge within 15 miles.</p>'}
     <div class="row"><button type="button" class="plain" id="pin-this">Drop a pin here</button></div>
     ${notice}`);
   reveal(point);
@@ -580,7 +605,7 @@ function trendSvg(trend, current, normals) {
     <p class="small">Daily average flow, low ${fmtFlow(Math.min(...values))} to high ${fmtFlow(Math.max(...values))} cfs.${normals ? ' Green band is the normal range for today.' : ''}</p>`;
 }
 
-/** @param {{id: string, name: string, lat: number, lon: number}} g */
+/** @param {{id: string, name: string, lat: number, lon: number, huc?: string}} g */
 async function showGauge(g) {
   /** @param {string} trendHtml */
   const render = (trendHtml) => {
@@ -591,13 +616,14 @@ async function showGauge(g) {
     const cell = (v, unit) => `<div class="reading"><b>${v != null ? (unit === 'cfs' ? fmtFlow(v) : v) : '—'}</b><span>${unit}</span></div>`;
     openSheet(`
       <h2>${esc(g.name)}</h2>
-      <p class="sub">USGS stream gauge ${esc(g.id.replace('USGS-', ''))}</p>
+      <p class="sub">USGS stream gauge ${esc(g.id.replace('USGS-', ''))}${basinOfHuc(g.huc) ? ` · ${esc(basinOfHuc(g.huc))} basin` : ''}</p>
       <div class="badges"><span class="badge ${status}">${STATUS_WORDS[status]}</span></div>
       <div class="readings">${cell(r?.flowCfs, 'cfs')}${cell(r?.heightFt, 'ft gauge height')}${cell(r?.waterTempF, '°F water')}</div>
       <p class="small">${r?.time ? `Measured ${ago(r.time)}` : 'No recent reading from this gauge'}${r?.waterTempF == null ? ' · this gauge does not report water temperature' : ''}</p>
       ${normals ? `<p class="small">Normal for today is ${fmtFlow(normals[0])} to ${fmtFlow(normals[2])} cfs (middle half of past years); the median is ${fmtFlow(normals[1])}.</p>` : '<p class="small">USGS has no normal range for this gauge and date.</p>'}
       <h3>Last 7 days</h3>${trendHtml}
       <p><a href="https://waterdata.usgs.gov/monitoring-location/${esc(g.id)}/" target="_blank" rel="noopener">Open this gauge at USGS</a></p>
+      ${directionsHtml(g)}
       <p class="notice">Readings are provisional USGS data.</p>`);
   };
   render('<p class="small">Loading trend…</p>');
@@ -615,7 +641,7 @@ async function showGauge(g) {
 /** @param {Record<string, any>} p @param {{lat: number, lon: number}} point */
 function showAccess(p, point) {
   const yn = (/** @type {any} */ v) => (v === 'Y' ? 'Yes' : v === 'N' ? 'No' : 'Unknown');
-  const directions = `<p><a href="https://maps.apple.com/?daddr=${point.lat},${point.lon}" target="_blank" rel="noopener">Directions in Maps</a></p>`;
+  const directions = `${directionsHtml(point)}`;
   let html;
   if (p.kind === 'ramp') {
     html = `<h2>${esc(p.Name || 'Boat ramp')}</h2><p class="sub">Boat ramp · ${esc(p.Waterbody || '')}${p.County ? ` · ${esc(p.County)} County` : ''}</p>
@@ -695,7 +721,7 @@ function showPin(id) {
     <h3>Type</h3>${typeButtons(pin.type)}
     <h3>Note</h3><textarea id="pin-note">${esc(pin.note)}</textarea>
     <div class="row"><button type="button" class="primary" id="pin-save">Save changes</button><button type="button" class="danger plain" id="pin-delete">Delete</button></div>
-    <p><a href="https://maps.apple.com/?daddr=${pin.lat},${pin.lon}" target="_blank" rel="noopener">Directions in Maps</a></p>
+    ${directionsHtml(pin)}
     <h3>Land at this spot</h3>${landHtml(landIndex.at(pin))}`);
   reveal(pin);
   wireTypeButtons();

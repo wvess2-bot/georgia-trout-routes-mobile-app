@@ -134,3 +134,9 @@ streams and land still work without signal.
 
 - **Forest Service sites**: trailheads, campgrounds, picnic, day-use, boating and fishing sites from the Forest Service recreation-sites layer (`EDW_InfraRecreationSites_01`), shown with the access points (letter F) and searchable. Shooting ranges and trail shelters are left out. There is no published statewide layer of roadside pull-offs for trout streams.
 - **Marker tap areas**: gauge and access markers take taps within 20 px of their centre, so a near miss opens the marker and not the stream line under it.
+
+## Addition: gauge basins, coordinates and angler notes (2026-12-30)
+
+- **Gauge for a stream**: the stream card prefers a gauge named for the stream, then the nearest gauge in the same river basin, then the nearest of all, and says which it is. A gauge's basin comes from its USGS hydrologic unit.
+- **Coordinates and directions**: every gauge, access point, stocked stretch, road, trail and pin panel shows coordinates with directions links for Google Maps and Apple Maps.
+- **Angler notes**: short bullets for 55 well-known trout streams, written for this app from public web pages and fishing reports found by web search, with their sources listed. They are kept in `data/stream-notes.json` (merged by `scripts/merge-notes.mjs`), matched to streams by name and basin. The research could not open pages in full, so the notes rest on search-result summaries and say so in the app. No guidebook text was used.

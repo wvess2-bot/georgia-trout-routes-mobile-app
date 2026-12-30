@@ -128,3 +128,53 @@ export function nearestGauge(point, gauges, maxKm = 25) {
   }
   return best;
 }
+
+/** USGS hydrologic units for the river basins Georgia DNR files trout streams under, most specific first. */
+const BASIN_UNITS = /** @type {const} */ ([
+  ['030601', 'Savannah'], ['0313000', (/** @type {string} */ huc) => (Number(huc[7]) <= 4 ? 'Chattahoochee' : 'Flint')], ['03130011', 'Chattahoochee'],
+  ['0315010', (/** @type {string} */ huc) => (Number(huc[7]) <= 7 ? 'Coosa' : 'Tallapoosa')], ['031501', 'Tallapoosa'], ['06', 'Tennessee'],
+]);
+
+/**
+ * The river basin a USGS hydrologic unit belongs to, in the names DNR uses for trout streams.
+ * @param {string|undefined|null} huc  eight-digit hydrologic unit code
+ * @returns {string|null}
+ */
+export function basinOfHuc(huc) {
+  if (typeof huc !== 'string' || huc.length < 8) return null;
+  for (const [prefix, basin] of BASIN_UNITS) {
+    if (huc.startsWith(prefix)) return typeof basin === 'string' ? basin : basin(huc);
+  }
+  return null;
+}
+
+/** "Tallulah River" and "TALLULAH R AT TERRORA" both become "tallulah r". @param {string} name */
+const streamKey = (name) => name.toLowerCase().replace(/[^a-z ]+/g, ' ').replace(/\b(river|creek|branch|fork)\b/g, (w) => w[0]).replace(/\s+/g, ' ').trim();
+
+/**
+ * The gauge that best speaks for a stream: one on the stream itself, else the nearest in its
+ * river basin, else the nearest of all.
+ * @template {{lat: number, lon: number, name: string, huc?: string|null}} G
+ * @param {{lat: number, lon: number}} point
+ * @param {{name: string, basin: string}} stream
+ * @param {G[]} gauges
+ * @param {number} [maxKm]
+ * @returns {{gauge: G, km: number, relation: 'same-stream'|'same-basin'|'other-basin'|'unknown'}|null}
+ */
+export function streamGauge(point, stream, gauges, maxKm = 25) {
+  const key = streamKey(stream.name);
+  /** @type {{gauge: G, km: number, relation: 'same-stream'|'same-basin'|'other-basin'|'unknown', order: number}|null} */
+  let best = null;
+  for (const gauge of gauges) {
+    const km = distanceKm(point, gauge);
+    if (km > maxKm) continue;
+    const basin = basinOfHuc(gauge.huc);
+    const sameBasin = basin !== null && basin === stream.basin;
+    const relation = !basin ? 'unknown' : !sameBasin ? 'other-basin' : key && `${streamKey(gauge.name)} `.startsWith(`${key} `) ? 'same-stream' : 'same-basin';
+    const order = relation === 'same-stream' ? 0 : relation === 'same-basin' ? 1 : 2;
+    if (!best || order < best.order || (order === best.order && km < best.km)) best = { gauge, km, relation, order };
+  }
+  if (!best) return null;
+  const { order, ...result } = best;
+  return result;
+}
