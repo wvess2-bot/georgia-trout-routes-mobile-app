@@ -123,6 +123,8 @@ const pinGroup = L.layerGroup();
 const stockedGroup = L.layerGroup();
 /** Finds the map line for a stream segment from the snapshot. @type {Map<any, L.Path>} */
 const streamLayers = new Map();
+/** A marker's tap area: finger-sized, so a near miss does not land on the stream line underneath. */
+const HIT = { className: 'hit', iconSize: /** @type {[number, number]} */ ([40, 40]), iconAnchor: /** @type {[number, number]} */ ([20, 20]) };
 /** @type {L.Path|null} */ let selectedStream = null;
 /** The unselected line weight of whatever is selected. @type {() => number} */ let selectedWeight = () => 0;
 /** Forest roads and trails appear from this zoom in. */
@@ -208,7 +210,7 @@ function paintGauges() {
   for (const g of gauges) {
     const status = flowStatus(readings.get(g.id)?.flowCfs, normalsToday(g.id));
     const marker = gaugeMarkers.get(g.id);
-    marker?.setIcon(L.divIcon({ className: '', html: `<div class="gauge-icon ${status}"></div>`, iconSize: [18, 18], iconAnchor: [9, 9] }));
+    marker?.setIcon(L.divIcon({ html: `<div class="gauge-icon ${status}"></div>`, ...HIT }));
   }
 }
 
@@ -216,7 +218,7 @@ function buildGauges() {
   gaugeGroup.clearLayers();
   gaugeMarkers.clear();
   for (const g of gauges) {
-    const marker = L.marker([g.lat, g.lon], { title: g.name, keyboard: false, icon: L.divIcon({ className: '', html: '<div class="gauge-icon"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) });
+    const marker = L.marker([g.lat, g.lon], { title: g.name, keyboard: false, icon: L.divIcon({ html: '<div class="gauge-icon"></div>', ...HIT }) });
     marker.on('click', () => showGauge(g));
     gaugeMarkers.set(g.id, marker);
     marker.addTo(gaugeGroup);
@@ -224,7 +226,7 @@ function buildGauges() {
   paintGauges();
 }
 
-const ACCESS_LETTERS = { ramp: 'R', accessible: 'A', 'wma-parking': 'P' };
+const ACCESS_LETTERS = { ramp: 'R', accessible: 'A', 'wma-parking': 'P', 'forest-site': 'F' };
 function drawAccess() {
   accessGroup.clearLayers();
   if (!layerPrefs.access || map.getZoom() < 11) return;
@@ -233,7 +235,7 @@ function drawAccess() {
     const [lon, lat] = f.geometry.coordinates;
     if (!b.contains([lat, lon])) continue;
     const kind = /** @type {keyof typeof ACCESS_LETTERS} */ (f.properties.kind);
-    const marker = L.marker([lat, lon], { keyboard: false, icon: L.divIcon({ className: '', html: `<div class="access-icon">${ACCESS_LETTERS[kind] ?? '?'}</div>`, iconSize: [20, 20], iconAnchor: [10, 10] }) });
+    const marker = L.marker([lat, lon], { keyboard: false, icon: L.divIcon({ html: `<div class="access-icon">${ACCESS_LETTERS[kind] ?? '?'}</div>`, ...HIT }) });
     marker.on('click', () => showAccess(f.properties, { lat, lon }));
     marker.addTo(accessGroup);
   }
@@ -620,10 +622,15 @@ function showAccess(p, point) {
       <div class="card">Ramp: ${esc(p.RampType || 'Unknown')}<br>Fee: ${yn(p.Fee)} · Parking: ${yn(p.Parking)}<br>Bank fishing: ${yn(p.BankFish)} · Canoe access: ${yn(p.CanoeAcc)}${p.Status ? `<br>Status: ${esc(p.Status)}` : ''}</div>`;
   } else if (p.kind === 'accessible') {
     html = `<h2>${esc(p.Location || 'Accessible fishing site')}</h2><p class="sub">Accessible trout fishing site${p.Type ? ` · ${esc(p.Type)}` : ''}</p>${p.Directions ? `<div class="card">${esc(p.Directions)}</div>` : ''}`;
+  } else if (p.kind === 'forest-site') {
+    const facts = [p.fee === 'Y' ? 'Fee charged' : p.fee === 'N' ? 'No fee' : '', p.restroom].filter(Boolean).join(' · ');
+    html = `<h2>${esc(p.name)}</h2><p class="sub">Forest Service ${esc(String(p.type).toLowerCase())}</p>
+      ${facts || p.feeText ? `<div class="card">${esc(facts)}${facts && p.feeText ? '<br>' : ''}${esc(p.feeText || '').replace(/\n/g, '<br>')}</div>` : ''}
+      ${webLink(p.url) ? `<p><a href="${esc(webLink(p.url))}" target="_blank" rel="noopener">Forest Service page for this site (needs a connection)</a></p>` : ''}`;
   } else {
     html = `<h2>${esc(p.Name || 'Parking area')}</h2><p class="sub">WMA parking · ${esc(p.PropName || '')}</p>${p.Surface || p.Comments ? `<div class="card">${esc([p.Surface, p.Comments].filter(Boolean).join(' · '))}</div>` : ''}`;
   }
-  openSheet(`${html}${directions}<h3>Land at this spot</h3>${landHtml(landIndex.at(point))}<p class="notice">Access points come from Georgia DNR and may be closed or changed.</p>`);
+  openSheet(`${html}${directions}<h3>Land at this spot</h3>${landHtml(landIndex.at(point))}<p class="notice">Access points come from Georgia DNR and the US Forest Service and may be closed or changed.</p>`);
   reveal(point);
 }
 
@@ -824,7 +831,7 @@ function showLayers() {
     <p><span class="dot" style="background:var(--near)"></span>Gauge near normal</p>
     <p><span class="dot" style="background:var(--above)"></span>Gauge above normal</p>
     <p><span class="dot" style="background:var(--unknown)"></span>Gauge with no normal range or reading</p>
-    <p class="small">Access points: R boat ramp, A accessible fishing site, P WMA parking.</p>`);
+    <p class="small">Access points: R boat ramp, A accessible fishing site, P WMA parking, F Forest Service trailhead, campground or day-use site.</p>`);
   content.addEventListener('change', (e) => {
     const input = /** @type {HTMLInputElement} */ (e.target);
     const id = input.dataset.layer;

@@ -90,6 +90,20 @@ describe('simplifying a line for the snapshot', () => {
   });
 });
 
+describe('searching Forest Service sites', () => {
+  // Records from the Forest Service recreation-sites layer (2026-12-30), in the snapshot's shape.
+  const site = (/** @type {any} */ properties, /** @type {number[]} */ coordinates) => ({ type: 'Feature', properties: { kind: 'forest-site', ...properties }, geometry: { type: 'Point', coordinates } });
+  const search = createSearch({ access: [
+    site({ name: 'Hickey Gap Campground', type: 'Campground', fee: 'N' }, [-84.67167, 34.89362]),
+    site({ name: 'Pinhoti 100/Highpoint Trailhead', type: 'Trailhead', fee: 'N', restroom: 'Vault toilet(s)' }, [-85.36334, 34.38917]),
+  ] });
+
+  it('finds a campground or trailhead by name, as an access point', () => {
+    expect(search('hickey gap')).toMatchObject([{ kind: 'access', title: 'Hickey Gap Campground', subtitle: 'Forest Service campground', center: { lat: 34.89362, lon: -84.67167 } }]);
+    expect(search('pinhoti')[0].subtitle).toBe('Forest Service trailhead');
+  });
+});
+
 describe('searching forest roads and trails', () => {
   const line = (/** @type {number[][]} */ ...coordinates) => ({ type: 'LineString', coordinates });
   const feature = (/** @type {any} */ properties, /** @type {any} */ geometry) => ({ type: 'Feature', properties, geometry });

@@ -52,6 +52,24 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
     console.log('     ', JSON.stringify((await page.innerText('#sheet-body')).slice(0, 500)));
     await shot('03-gauge');
   });
+  await step('tapping a gauge on a stream opens the gauge, not the stream', async () => {
+    await page.tap('#sheet-close');
+    await page.waitForTimeout(500);
+    const box = await page.locator('.leaflet-marker-icon[title="CHATTAHOOCHEE RIVER AT HELEN, GA"]').boundingBox();
+    const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+    // Dead centre, then a finger's width off to each side: the gauge sits on the river line.
+    for (const [dx, dy] of [[0, 0], [13, 0], [-13, 0], [0, 13], [0, -13]]) {
+      await page.touchscreen.tap(cx + dx, cy + dy);
+      await page.waitForSelector('#sheet:not([hidden]) h2', { timeout: 5000 });
+      const h2 = await page.innerText('#sheet-body h2');
+      if (!/CHATTAHOOCHEE RIVER AT HELEN/.test(h2)) throw new Error(`tap ${dx},${dy} from the gauge opened "${h2}"`);
+      await page.tap('#sheet-close');
+      await page.waitForTimeout(300);
+      const b = await page.locator('.leaflet-marker-icon[title="CHATTAHOOCHEE RIVER AT HELEN, GA"]').boundingBox();
+      if (Math.abs(b.x + b.width / 2 - cx) > 1 || Math.abs(b.y + b.height / 2 - cy) > 1) throw new Error('map moved');
+    }
+    await page.tap('#btn-menu');
+  });
   await step('stocking list jumps to a stream', async () => {
     // The gauge panel from the previous step is still open: every tool button must stay reachable above it.
     for (const id of ['btn-search', 'btn-layers', 'btn-locate', 'btn-pin', 'btn-menu']) {
@@ -85,7 +103,7 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
     await page.tap('#sheet-close');
   });
   await step('search finds access points, land and gauges', async () => {
-    for (const [q, kind] of [['buford hatchery', 'Access points'], ['cohutta', 'Public land'], ['helen', 'Stream gauges']]) {
+    for (const [q, kind] of [['buford hatchery', 'Access points'], ['dukes creek trailhead', 'Access points'], ['cohutta', 'Public land'], ['helen', 'Stream gauges']]) {
       await page.tap('#btn-search');
       await page.fill('#search-input', q);
       await page.waitForSelector('button[data-result]', { timeout: 5000 });

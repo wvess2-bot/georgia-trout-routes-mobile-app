@@ -96,9 +96,25 @@ await write('land.geojson', collection([...forest, ...dnrLands].map((f) => {
 const ramps = await arcgisLayer(`${DNR}/WRD_Water_Access_Points/FeatureServer/0`, 'FID,Name,Waterbody,WaterType,County,RampType,Fee,Parking,Status,BankFish,CanoeAcc');
 const ada = await arcgisLayer(`${DNR}/Trout_Fishing/FeatureServer/0`, 'OBJECTID,Type,Directions,Location');
 const parking = await arcgisLayer(`${DNR}/WRD_WMA_Public/FeatureServer/8`, 'OBJECTID,PropName,Name,Surface,Comments');
+// Forest Service trailheads, campgrounds and day-use sites: the places with parking in the national forest.
+// Shooting ranges and trail shelters are left out, as are a few records the Forest Service has mapped outside Georgia.
+const SITE_TYPES = { 'INTERPRETIVE VISITOR CENTER (MINOR)': 'Visitor site', 'INTERPRETIVE VISITOR CENTER (MAJOR)': 'Visitor centre', 'INFO SITE/FEE STATION': 'Information site', 'DOCUMENTARY SITE': 'Day-use site' };
+const sites = (await arcgisLayer(`${USFS}/EDW_InfraRecreationSites_01/MapServer/0`, 'objectid,site_name,public_site_name,site_subtype,fee_charged,fee_description,usda_portal_url,restroom_availability', "managing_org LIKE '0803%'"))
+  .filter((f) => f.geometry && f.geometry.coordinates[1] > 30.3 && f.geometry.coordinates[1] < 35.1 && f.properties.site_subtype !== 'TARGET RANGE' && !/SHELTER/i.test(f.properties.site_name ?? ''));
+const sentence = (/** @type {string} */ t) => t.charAt(0) + t.slice(1).toLowerCase();
 await write('access.geojson', collection([
   ...ramps.map((f) => { const { FID, ...p } = f.properties; return strip(f, { kind: 'ramp', ...p }); }),
   ...ada.map((f) => { const { OBJECTID, ...p } = f.properties; return strip(f, { kind: 'accessible', ...p }); }),
+  ...sites.map((f) => {
+    const p = f.properties;
+    /** @type {Record<string, string>} */
+    const props = { kind: 'forest-site', name: String(p.public_site_name || p.site_name).trim(), type: SITE_TYPES[/** @type {keyof typeof SITE_TYPES} */ (p.site_subtype)] ?? sentence(String(p.site_subtype)) };
+    if (p.fee_charged) props.fee = p.fee_charged;
+    if (p.fee_charged === 'Y' && p.fee_description && !/^no fees/i.test(p.fee_description)) props.feeText = String(p.fee_description).trim().slice(0, 300);
+    if (p.restroom_availability && p.restroom_availability !== 'No') props.restroom = p.restroom_availability;
+    if (p.usda_portal_url) props.url = p.usda_portal_url;
+    return strip(f, props);
+  }),
   ...parking.map((f) => { const { OBJECTID, ...p } = f.properties; return strip(f, { kind: 'wma-parking', ...p }); }),
 ]));
 
@@ -146,5 +162,5 @@ await write('normals.json', normals);
 
 await write('meta.json', {
   snapshotDate: new Date().toISOString().slice(0, 10),
-  counts: { streams: streams.length, land: forest.length + dnrLands.length, access: ramps.length + ada.length + parking.length, roads: roads.length, closedRoads: closedRoads.length, trails: trails.length, gauges: gauges.length, gaugesWithNormals: Object.keys(normals).length },
+  counts: { streams: streams.length, land: forest.length + dnrLands.length, access: ramps.length + ada.length + parking.length + sites.length, roads: roads.length, closedRoads: closedRoads.length, trails: trails.length, gauges: gauges.length, gaugesWithNormals: Object.keys(normals).length },
 });

@@ -128,6 +128,9 @@ function accessEntries(features) {
     } else if (p.kind === 'accessible') {
       title = clean(p.Location) || 'Accessible fishing site';
       subtitle = ['Accessible fishing site', clean(p.Type)].filter(Boolean).join(' · ');
+    } else if (p.kind === 'forest-site') {
+      title = clean(p.name) || 'Forest Service site';
+      subtitle = `Forest Service ${(clean(p.type) || 'site').toLowerCase()}`;
     } else {
       const property = clean(p.PropName) ? landUnit({ NAME: p.PropName }).name : '';
       title = clean(p.Name) || (property ? `Parking · ${property}` : 'WMA parking');

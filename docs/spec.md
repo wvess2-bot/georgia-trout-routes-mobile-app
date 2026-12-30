@@ -129,3 +129,8 @@ streams and land still work without signal.
 - **Closed roads** (added 2026-12-30): the Forest Service's "roads closed to motorized uses" layer, drawn grey with their own switch, as walk-in routes. The data does not say which have a physical gate.
 - **Not included**: county and state roads, and trails on state land. Seasonal closures are not in the data.
 - **Module**: *Routes* (plain-word details of a road or trail record), tested with real Forest Service records.
+
+## Addition: Forest Service sites and marker tap areas (2026-12-30)
+
+- **Forest Service sites**: trailheads, campgrounds, picnic, day-use, boating and fishing sites from the Forest Service recreation-sites layer (`EDW_InfraRecreationSites_01`), shown with the access points (letter F) and searchable. Shooting ranges and trail shelters are left out. There is no published statewide layer of roadside pull-offs for trout streams.
+- **Marker tap areas**: gauge and access markers take taps within 20 px of their centre, so a near miss opens the marker and not the stream line under it.
