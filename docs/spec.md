@@ -96,3 +96,24 @@ streams and land still work without signal.
 
 - DNR states no licence on its layers and publishes boundaries with accuracy disclaimers; this app is for personal use and says so.
 - Regulation text is shown exactly as DNR's feed gives it; the app adds no regulation facts of its own.
+
+## Addition: search and stocking (agreed 2026-12-30)
+
+### User stories
+
+30. As an angler, I want to search by name for a river or creek, so that I can jump to it without hunting on the map.
+31. As an angler, I want search to also find access points, public land, gauges and my pins, so that one box finds anything on the map.
+32. As an angler, I want results nearest me first, and the main stream ahead of its unnamed tributaries, so that the likely one is on top.
+33. As an angler, I want streams DNR stocked in the last 7 and 8 to 14 days highlighted, so that I can see fresh stockings at a glance.
+34. As an angler, I want a stocking list, newest first, that jumps to a stream, so that I can plan around stockings.
+35. As an angler, I want a stream's details to say when it was last stocked, so that I see it where I am already looking.
+36. As an angler, I want the last stocking list kept on the phone, so that it still shows without signal.
+
+### Decisions
+
+- **Stocking source**: DNR's live `Recently_Stocked_Streams` layer (each stocked stretch with its last stocking date), read from the phone and kept in local storage. DNR's weekly report is a PDF a phone app cannot read; the app links to it. The layer is refreshed when older than three hours.
+- **Recency**: last 7 days and 8 to 14 days, the same split DNR's own map uses. Older stockings appear in the list only.
+- **Stocked stretch vs trout stream**: DNR's stocked stretches have their own names and shapes ("Smith Creek DH"). A tapped stream shows the stocking of a stretch within 150 m of the tap.
+- **Search**: names only, every word typed must appear, offline. Same-named stream segments that sit together are one result; a name shared by separate streams gives one result each. At most 12 results per kind.
+- **Modules**: *Stocking* (dated stocked stretches, stretch at a point) and *Search* (results by name), both tested through their interfaces with real DNR records.
+- **Tool buttons** run across the top so an open panel never covers one.

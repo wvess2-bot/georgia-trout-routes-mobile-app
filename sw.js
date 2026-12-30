@@ -1,10 +1,10 @@
 // Service worker: keeps the app, its data snapshot and saved map areas available without signal.
-const APP_CACHE = 'ga-trout-app-v2';
+const APP_CACHE = 'ga-trout-app-v3';
 const TILE_HOST = 'basemap.nationalmap.gov';
 const SHELL = [
   './', 'index.html', 'app.css', 'manifest.webmanifest',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css',
-  'src/main.js', 'src/streams.js', 'src/gauges.js', 'src/land.js', 'src/pins.js', 'src/offline.js',
+  'src/main.js', 'src/streams.js', 'src/gauges.js', 'src/land.js', 'src/pins.js', 'src/offline.js', 'src/stocking.js', 'src/search.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
   'data/trout-streams.geojson', 'data/land.geojson', 'data/access.geojson', 'data/gauges.json', 'data/normals.json', 'data/meta.json',
 ];

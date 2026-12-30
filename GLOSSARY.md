@@ -10,6 +10,9 @@
 - **Normals**: the 25th, 50th and 75th percentile of flow at a gauge for one calendar day, from USGS.
 - **Flow status**: below, near or above normal: the reading compared with that day's normals.
 - **Trend**: daily average flow over the last week.
+- **Stocked stretch**: a length of stream in DNR's stocked-streams layer, with the date DNR last stocked it.
+- **Recency**: whether a stocked stretch was stocked in the last 7 days, 8 to 14 days ago, or earlier.
+- **Search result**: one named thing search found: a stream, land unit, access point, gauge or pin.
 - **Access point**: a boat ramp, accessible fishing site or WMA parking area from DNR.
 - **Pin**: a spot the angler saved, with a type, note and date.
 - **Snapshot**: the copy of the statewide layers committed in `data/`, made by the snapshot script.

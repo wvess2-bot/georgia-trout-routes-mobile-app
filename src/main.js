@@ -4,6 +4,8 @@ import { parseLatest, parseNormals, parseTrend, flowStatus, nearestGauge } from 
 import { createLandIndex } from './land.js';
 import { createPinStore, PIN_TYPES } from './pins.js';
 import { planArea, createAreaStore } from './offline.js';
+import { parseStocked, stockedNear } from './stocking.js';
+import { createSearch } from './search.js';
 
 const USGS = 'https://api.waterdata.usgs.gov';
 const GEORGIA_BBOX = '-85.7,30.3,-80.7,35.1';
@@ -14,6 +16,9 @@ const BASEMAPS = {
 };
 const STATUS_WORDS = { below: 'Below normal', near: 'Near normal', above: 'Above normal', unknown: 'Normal range unknown' };
 const READINGS_MAX_AGE_MS = 15 * 60 * 1000;
+const STOCKED_URL = 'https://services6.arcgis.com/9QlSLDqa0P1cHLhu/arcgis/rest/services/Recently_Stocked_Streams/FeatureServer/0/query?where=1%3D1&outFields=Name,LastStock&f=geojson&geometryPrecision=5';
+const STOCKED_MAX_AGE_MS = 3 * 60 * 60 * 1000;
+const STOCKING_REPORT_URL = 'https://georgiawildlife.com/sites/default/files/wrd/pdf/trout/Weekly_Stocking_Report.pdf';
 
 // ---------- small helpers ----------
 
@@ -74,7 +79,7 @@ const todayKey = () => {
 // ---------- map ----------
 
 const savedView = readJson('ga-trout-view', { lat: 34.75, lon: -84.0, zoom: 9 });
-const layerPrefs = { streams: true, land: true, gauges: true, access: true, pins: true, basemap: 'topo', ...readJson('ga-trout-layers', {}) };
+const layerPrefs = { streams: true, stocked: true, land: true, gauges: true, access: true, pins: true, basemap: 'topo', ...readJson('ga-trout-layers', {}) };
 
 const map = L.map('map', {
   center: [savedView.lat, savedView.lon], zoom: savedView.zoom, minZoom: 6, maxZoom: 17,
@@ -114,6 +119,9 @@ let landIndex = { at: () => null };
 const gaugeGroup = L.layerGroup();
 const accessGroup = L.layerGroup();
 const pinGroup = L.layerGroup();
+const stockedGroup = L.layerGroup();
+/** Finds the map line for a stream segment from the snapshot. @type {Map<any, L.Path>} */
+const streamLayers = new Map();
 /** @type {L.Path|null} */ let selectedStream = null;
 
 /** @param {string} id @param {L.Layer|null} layer */
@@ -224,6 +232,7 @@ map.on('moveend', drawAccess);
 map.on('zoomend', () => {
   streamLayer?.setStyle({ weight: streamWeight() });
   selectedStream?.setStyle({ weight: streamWeight() + 4 });
+  stockedGroup.eachLayer((l) => /** @type {L.Path} */ (l).setStyle({ weight: streamWeight() + 8 }));
 });
 
 async function loadSnapshot() {
@@ -250,13 +259,17 @@ async function loadSnapshot() {
   streamLayer = L.geoJSON(streams, {
     pane: 'streams', bubblingMouseEvents: false,
     style: (f) => ({ renderer: streamRenderer, color: STREAM_COLORS[/** @type {keyof typeof STREAM_COLORS} */ (f?.properties.kind)], weight: streamWeight(), opacity: 0.95 }),
-    onEachFeature: (f, layer) => layer.on('click', (/** @type {any} */ e) => {
-      if (pinMode) return;
-      selectStream(/** @type {L.Path} */ (layer));
-      showStream(f.properties, { lat: e.latlng.lat, lon: e.latlng.lng });
-    }),
+    onEachFeature: (f, layer) => {
+      streamLayers.set(f, /** @type {L.Path} */ (layer));
+      layer.on('click', (/** @type {any} */ e) => {
+        if (pinMode) return;
+        selectStream(/** @type {L.Path} */ (layer));
+        showStream(f.properties, { lat: e.latlng.lat, lon: e.latlng.lng });
+      });
+    },
   });
   showLayer('streams', streamLayer);
+  drawStocked();
 
   accessPoints = access.features.filter((/** @type {any} */ f) => f.geometry);
   showLayer('access', accessGroup);
@@ -266,7 +279,95 @@ async function loadSnapshot() {
   buildGauges();
   showLayer('gauges', gaugeGroup);
 
+  search = createSearch({ streams: streams.features, land: land.features, access: accessPoints, gauges, pins: () => pins.list() });
+
   getJson('data/normals.json').then((n) => { for (const id of Object.keys(n)) fullYearNormals.add(id); packedNormals = { ...packedNormals, ...n }; paintGauges(); }).catch(() => {});
+}
+
+// ---------- stocking ----------
+
+/** @type {import('./stocking.js').StockedStretch[]} */ let stocked = [];
+/** @type {number|null} */ let stockedAt = null;
+/** @type {any} */ let stockedRaw = null;
+
+const STOCKED_COLORS = { week: '#ffc400', fortnight: '#ffe58a' };
+
+function drawStocked() {
+  stockedGroup.clearLayers();
+  if (stockedRaw) stocked = parseStocked(stockedRaw); // re-date against today
+  for (const s of stocked) {
+    if (s.recency === 'older') continue;
+    const line = L.polyline(s.lines.map((l) => l.map(([lon, lat]) => /** @type {[number, number]} */ ([lat, lon]))), {
+      renderer: streamRenderer, pane: 'streams', bubblingMouseEvents: false,
+      color: STOCKED_COLORS[s.recency], weight: streamWeight() + 8, opacity: 0.85, lineCap: 'round',
+    });
+    // Only reached where no trout stream line is drawn on top of it.
+    line.on('click', () => { if (!pinMode) showStocked(s); });
+    line.addTo(stockedGroup);
+  }
+  showLayer('stocked', stockedGroup);
+  // Sit underneath the stream lines, as a glow around them.
+  stockedGroup.eachLayer((l) => /** @type {L.Path} */ (l).bringToBack());
+}
+
+function restoreCachedStocked() {
+  const cached = readJson('ga-trout-stocked', null);
+  if (!cached?.data) return;
+  stockedRaw = cached.data;
+  stockedAt = cached.t;
+  stocked = parseStocked(stockedRaw);
+}
+
+async function loadStocked() {
+  try {
+    const fresh = await getJson(STOCKED_URL);
+    if (!Array.isArray(fresh?.features)) throw new Error('unexpected reply');
+    stockedRaw = fresh;
+    stockedAt = Date.now();
+    writeJson('ga-trout-stocked', { t: stockedAt, data: fresh });
+  } catch { /* offline or DNR unavailable: keep the last copy */ }
+  drawStocked();
+}
+
+/** @param {import('./stocking.js').StockedStretch} s */
+const stockedDay = (s) => new Date(`${s.date}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+/** @param {import('./stocking.js').StockedStretch} s */
+const stockedWhen = (s) => `${stockedDay(s)} · ${s.daysAgo <= 0 ? 'today' : s.daysAgo === 1 ? 'yesterday' : `${s.daysAgo} days ago`}`;
+const stockedSource = () => `Stocking dates come from Georgia DNR's stocked-streams map layer${stockedAt ? `, read ${ago(stockedAt)}` : ''}.`;
+
+/** @param {import('./stocking.js').StockedStretch} s */
+function showStocked(s) {
+  selectStream(null);
+  openSheet(`
+    <h2>${esc(s.name)}</h2>
+    <p class="sub">Stocked stretch · Georgia DNR</p>
+    <div class="badges"><span class="badge stocked">Stocked ${esc(stockedWhen(s))}</span></div>
+    <p class="small">Tap the blue stream line for its regulations and nearest gauge.</p>
+    <h3>Land at this spot</h3>${landHtml(landIndex.at(s.center))}
+    <p><a href="https://maps.apple.com/?daddr=${s.center.lat},${s.center.lon}" target="_blank" rel="noopener">Directions in Maps</a></p>
+    <p class="notice">${esc(stockedSource())}</p>`);
+  reveal(s.center);
+}
+
+function showStockingList() {
+  /** @param {string} title @param {import('./stocking.js').StockedStretch[]} items */
+  const group = (title, items) => (items.length ? `<h3>${title}</h3>${items.map((s) => `<button type="button" class="card" data-stocked="${stocked.indexOf(s)}"><b>${esc(s.name)}</b><br><span class="small">${esc(stockedWhen(s))}</span></button>`).join('')}` : '');
+  const week = stocked.filter((s) => s.recency === 'week');
+  const fortnight = stocked.filter((s) => s.recency === 'fortnight');
+  const older = stocked.filter((s) => s.recency === 'older');
+  const content = openSheet(`<h2>Stocking</h2>
+    ${stocked.length ? '' : `<p>${navigator.onLine ? 'No stocking information could be read from Georgia DNR just now.' : 'No stocking information is saved on this phone yet. Open the app once with a connection.'}</p>`}
+    ${stocked.length && !week.length && !fortnight.length ? '<div class="card">Nothing has been stocked in the last two weeks. DNR stocks mostly from March into September, with a few delayed-harvest stockings over winter.</div>' : ''}
+    ${group('Last 7 days', week)}${group('8 to 14 days ago', fortnight)}${group('Earlier', older)}
+    <p><a href="${STOCKING_REPORT_URL}" target="_blank" rel="noopener">Open DNR's weekly stocking report (PDF)</a></p>
+    <p class="notice">${esc(stockedSource())} Each stream shows the last date DNR recorded for it. Names are DNR's: DH is delayed harvest, T.W. is tailwater.</p>`);
+  content.addEventListener('click', (e) => {
+    const b = /** @type {HTMLElement|null} */ (/** @type {HTMLElement} */ (e.target).closest('button[data-stocked]'));
+    const s = b && stocked[Number(b.dataset.stocked)];
+    if (!s) return;
+    map.setView([s.center.lat, s.center.lon], Math.max(map.getZoom(), 14), { animate: false });
+    showStocked(s);
+  });
 }
 
 /** @param {L.Path|null} layer */
@@ -334,6 +435,7 @@ function showStream(props, point) {
     d.specialRegulation ? '<span class="badge special">Special regulations</span>' : '',
     d.heavilyStocked ? '<span class="badge stocked">Heavily stocked</span>' : '',
   ].join('');
+  const lastStocked = stockedNear(point, stocked);
   const reg = d.regulationText
     ? `<div class="reg">${esc(d.regulationText)}</div>`
     : d.specialRegulation
@@ -344,6 +446,7 @@ function showStream(props, point) {
     <h2>${esc(d.name)}</h2>
     <p class="sub">${d.basin ? `${esc(d.basin)} basin` : 'Georgia DNR trout stream'}</p>
     <div class="badges">${badges}</div>
+    ${lastStocked ? `<h3>Stocking</h3><p>Last stocked <b>${esc(stockedWhen(lastStocked))}</b><br><span class="small">DNR lists this stretch as ${esc(lastStocked.name)}.</span></p>` : ''}
     <h3>Regulation</h3>${reg}${regLink ? `<p class="small"><a href="${esc(regLink)}" target="_blank" rel="noopener">Full rules in the Georgia regulations</a> (needs a connection)</p>` : ''}
     <h3>Land at this spot</h3>${landHtml(landIndex.at(point))}
     <h3>Nearest gauge</h3>
@@ -525,8 +628,9 @@ function setPinMode(on) {
   el('crosshair').hidden = !on;
   el('pin-bar').hidden = !on;
   el('btn-pin').classList.toggle('on', on);
-  if (on) closeSheet();
+  if (on) { closeSheet(); closeSearch(); }
 }
+const setPinModeOff = () => { if (pinMode) setPinMode(false); };
 el('btn-pin').addEventListener('click', () => setPinMode(!pinMode));
 el('pin-cancel').addEventListener('click', () => setPinMode(false));
 el('pin-here').addEventListener('click', () => {
@@ -622,11 +726,13 @@ function showLayers() {
   const check = (id, label) => `<label class="check"><input type="checkbox" data-layer="${id}" ${/** @type {any} */ (layerPrefs)[id] ? 'checked' : ''}>${label}</label>`;
   const content = openSheet(`<h2>Layers</h2>
     <div class="types" id="basemaps">${Object.entries(BASEMAPS).map(([id, b]) => `<button type="button" data-basemap="${id}" class="${layerPrefs.basemap === id ? 'on' : ''}">${b.label}</button>`).join('')}</div>
-    ${check('streams', 'Trout streams')}${check('land', 'Public land')}${check('gauges', 'Stream gauges')}${check('access', 'Access points (zoom in to see)')}${check('pins', 'My pins')}
+    ${check('streams', 'Trout streams')}${check('stocked', 'Recently stocked')}${check('land', 'Public land')}${check('gauges', 'Stream gauges')}${check('access', 'Access points (zoom in to see)')}${check('pins', 'My pins')}
     <h3>Key</h3>
     <p><span class="key"></span>Designated trout stream</p>
     <p><span class="key special"></span>Special regulations</p>
     <p><span class="key dh"></span>Delayed harvest</p>
+    <p><span class="key stocked-week"></span>Stocked in the last 7 days</p>
+    <p><span class="key stocked-fortnight"></span>Stocked 8 to 14 days ago</p>
     <p><span class="key forest"></span>National Forest</p>
     <p><span class="key land"></span>DNR land: WMAs, state parks and others</p>
     <p><span class="dot" style="background:var(--below)"></span>Gauge below normal</p>
@@ -653,6 +759,7 @@ function showLayers() {
 }
 function applyLayers() {
   showLayer('streams', streamLayer);
+  showLayer('stocked', stockedGroup);
   showLayer('land', landLayer);
   showLayer('gauges', gaugeGroup);
   showLayer('access', accessGroup);
@@ -728,6 +835,7 @@ function showMenu(message) {
   const pinCount = pins.list().length;
   const content = openSheet(`<h2>Georgia Trout Map</h2>
     ${message ? `<div class="card">${esc(message)}</div>` : ''}
+    <div class="row"><button type="button" class="primary" id="open-stocking">Stocking</button><button type="button" class="plain" id="open-search">Search</button></div>
     <h3>Offline areas</h3>
     ${list.length ? list.map((a) => `<div class="card"><div class="row"><div class="grow"><b>${esc(a.name)}</b><br><span class="small">${fmtMb(a.bytes)} · saved ${new Date(a.date).toLocaleDateString()}</span></div><button type="button" class="plain" data-open="${a.id}">Open</button><button type="button" class="plain danger" data-delete="${a.id}">Delete</button></div></div>`).join('') : '<p class="small">No areas saved. Move the map to where you will fish, then save it so the map works without signal.</p>'}
     <div class="row"><button type="button" class="primary" id="save-area">Save the area on screen</button></div>
@@ -735,10 +843,12 @@ function showMenu(message) {
     <p class="small">${pinCount} pin${pinCount === 1 ? '' : 's'} on this phone. They are not stored anywhere else, so keep a backup.</p>
     <div class="row"><button type="button" class="plain" id="pins-backup" ${pinCount ? '' : 'disabled'}>Back up my pins</button><button type="button" class="plain" id="pins-restore">Restore from backup</button></div>
     <h3>About the data</h3>
-    <p class="small">Trout streams, public land and access points: Georgia DNR Wildlife Resources Division, copied ${esc(meta.snapshotDate ?? 'at build time')}. Gauges: USGS Water Data, live${readingsAt ? `, last read ${ago(readingsAt)}` : ''}. Basemap: USGS The National Map. Private land ownership is not shown; Georgia has no public statewide parcel map.</p>
+    <p class="small">Trout streams, public land and access points: Georgia DNR Wildlife Resources Division, copied ${esc(meta.snapshotDate ?? 'at build time')}. Stocking: Georgia DNR, live${stockedAt ? `, last read ${ago(stockedAt)}` : ''}. Gauges: USGS Water Data, live${readingsAt ? `, last read ${ago(readingsAt)}` : ''}. Basemap: USGS The National Map. Private land ownership is not shown; Georgia has no public statewide parcel map.</p>
     <div class="row"><button type="button" class="plain" id="refresh">Refresh gauge readings</button></div>
     ${notice}`);
   el('save-area').addEventListener('click', showSaveArea);
+  el('open-stocking').addEventListener('click', showStockingList);
+  el('open-search').addEventListener('click', openSearch);
   el('pins-backup').addEventListener('click', backupPins);
   el('pins-restore').addEventListener('click', () => el('restore-file').click());
   el('refresh').addEventListener('click', async () => { const mine = sheetToken; await loadReadings(); if (sheetToken === mine) showMenu(navigator.onLine && readingsAt && Date.now() - readingsAt < 60000 ? 'Gauge readings refreshed.' : 'Could not reach USGS. Showing the last readings.'); });
@@ -769,6 +879,95 @@ function showMenu(message) {
 }
 el('btn-menu').addEventListener('click', () => showMenu());
 
+// ---------- search ----------
+
+/** @type {ReturnType<typeof createSearch>|null} */ let search = null;
+/** @type {import('./search.js').SearchResult[]} */ let searchResults = [];
+const searchPanel = el('search');
+const searchInput = /** @type {HTMLInputElement} */ (el('search-input'));
+const KIND_HEADINGS = { stream: 'Trout streams', land: 'Public land', access: 'Access points', gauge: 'Stream gauges', pin: 'My pins' };
+
+function openSearch() {
+  closeSheet();
+  setPinModeOff();
+  searchPanel.hidden = false;
+  el('tools').hidden = true;
+  searchInput.focus();
+  runSearch();
+}
+function closeSearch() {
+  searchPanel.hidden = true;
+  el('tools').hidden = false;
+  searchInput.blur();
+}
+function runSearch() {
+  const box = el('search-results');
+  const q = searchInput.value.trim();
+  if (!search) { box.innerHTML = '<p class="small">The map data is still loading.</p>'; return; }
+  if (q.length < 2) { searchResults = []; box.innerHTML = '<p class="small">Type a river, creek, WMA, park, boat ramp or gauge name.</p>'; return; }
+  // Nearest first: from your position if it is known, otherwise from the middle of the map.
+  const here = meMarker ? meMarker.getLatLng() : map.getCenter();
+  searchResults = search(q, { lat: here.lat, lon: here.lng });
+  if (!searchResults.length) { box.innerHTML = `<p class="small">Nothing found for “${esc(q)}”. Search looks at names only: trout streams, public land, access points, gauges and your pins.</p>`; return; }
+  let html = '', kind = '';
+  searchResults.forEach((r, i) => {
+    if (r.kind !== kind) { kind = r.kind; html += `<h3>${KIND_HEADINGS[r.kind]}</h3>`; }
+    const miles = distanceMiles({ lat: here.lat, lon: here.lng }, r.center);
+    html += `<button type="button" class="card" data-result="${i}"><b>${esc(r.title)}</b><br><span class="small">${esc(r.subtitle)} · ${miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi ${meMarker ? 'from you' : 'from map centre'}</span></button>`;
+  });
+  box.innerHTML = html;
+  box.scrollTop = 0;
+}
+/** @param {{lat: number, lon: number}} a @param {{lat: number, lon: number}} b */
+const distanceMiles = (a, b) => map.distance([a.lat, a.lon], [b.lat, b.lon]) / 1609.344;
+
+/** Takes the map to a search result and opens its details. @param {import('./search.js').SearchResult} r */
+function goTo(r) {
+  closeSearch();
+  following = false;
+  el('btn-locate').classList.remove('on');
+  const at = /** @type {[number, number]} */ ([r.center.lat, r.center.lon]);
+  if (r.bounds) map.fitBounds([[r.bounds.south, r.bounds.west], [r.bounds.north, r.bounds.east]], { animate: false, maxZoom: 15, padding: [30, 30] });
+  /** Turns a layer on if a result needs it. @param {string} id */
+  const need = (id) => {
+    if (/** @type {any} */ (layerPrefs)[id]) return;
+    /** @type {any} */ (layerPrefs)[id] = true;
+    writeJson('ga-trout-layers', layerPrefs);
+    applyLayers();
+  };
+  if (r.kind === 'stream') {
+    need('streams');
+    selectStream(streamLayers.get(r.ref) ?? null);
+    showStream(r.ref.properties, r.center);
+  } else if (r.kind === 'land') {
+    need('land');
+    selectStream(null);
+    showLand(r.ref);
+  } else if (r.kind === 'access') {
+    need('access');
+    map.setView(at, Math.max(map.getZoom(), 15), { animate: false });
+    showAccess(r.ref.properties, r.center);
+  } else if (r.kind === 'gauge') {
+    need('gauges');
+    map.setView(at, Math.max(map.getZoom(), 13), { animate: false });
+    showGauge(r.ref);
+  } else {
+    need('pins');
+    map.setView(at, Math.max(map.getZoom(), 15), { animate: false });
+    showPin(r.ref.id);
+  }
+}
+
+el('btn-search').addEventListener('click', openSearch);
+el('search-close').addEventListener('click', closeSearch);
+searchInput.addEventListener('input', runSearch);
+el('search-form').addEventListener('submit', (e) => { e.preventDefault(); searchInput.blur(); });
+el('search-results').addEventListener('click', (e) => {
+  const b = /** @type {HTMLElement|null} */ (/** @type {HTMLElement} */ (e.target).closest('button[data-result]'));
+  const r = b && searchResults[Number(b.dataset.result)];
+  if (r) goTo(r);
+});
+
 // ---------- start ----------
 
 // A save interrupted by the phone locking or the app closing is thrown away, not shown as saved.
@@ -780,12 +979,15 @@ for (const stale of areas.unfinished()) {
 showLayer('pins', pinGroup);
 drawPins();
 restoreCachedReadings();
-loadSnapshot().then(() => { paintGauges(); updateStatus(); loadReadings(); }).catch(() => flash('Could not load the map data. Check your connection and reopen the app.'));
+restoreCachedStocked();
+loadSnapshot().then(() => { paintGauges(); updateStatus(); loadReadings(); loadStocked(); }).catch(() => flash('Could not load the map data. Check your connection and reopen the app.'));
 
-window.addEventListener('online', () => { updateStatus(); loadReadings(); });
+window.addEventListener('online', () => { updateStatus(); loadReadings(); loadStocked(); });
 window.addEventListener('offline', updateStatus);
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && (readingsAt === null || Date.now() - readingsAt > READINGS_MAX_AGE_MS)) loadReadings();
+  if (document.visibilityState !== 'visible') return;
+  if (readingsAt === null || Date.now() - readingsAt > READINGS_MAX_AGE_MS) loadReadings();
+  if (stockedAt === null || Date.now() - stockedAt > STOCKED_MAX_AGE_MS) loadStocked(); else drawStocked();
 });
 setInterval(() => { if (document.visibilityState === 'visible') loadReadings(); }, READINGS_MAX_AGE_MS);
 

@@ -41,6 +41,8 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
     const text = await page.innerText('#sheet-body');
     console.log('     ', JSON.stringify(text.slice(0, 600)));
     if (!/Smith Creek/.test(text) || !/Delayed harvest stream from November 1st to May 15th/.test(text)) throw new Error('wrong stream details');
+    // DNR's stocked layer is live, so a date only shows while this stretch is in it.
+    console.log('      stocking line:', JSON.stringify((text.match(/Last stocked [^\n]+/) || ['(not in DNR\'s stocked layer right now)'])[0]));
     await shot('02-stream');
   });
   await step('nearest gauge opens gauge reading', async () => {
@@ -50,6 +52,59 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
     console.log('     ', JSON.stringify((await page.innerText('#sheet-body')).slice(0, 500)));
     await shot('03-gauge');
   });
+  await step('stocking list jumps to a stream', async () => {
+    // The gauge panel from the previous step is still open: every tool button must stay reachable above it.
+    for (const id of ['btn-search', 'btn-layers', 'btn-locate', 'btn-pin', 'btn-menu']) {
+      const ok = await page.evaluate((i) => { const r = document.getElementById(i).getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('button')?.id === i; }, id);
+      if (!ok) throw new Error(id + ' is covered');
+    }
+    await page.tap('#btn-menu'); await page.tap('#open-stocking');
+    await page.waitForSelector('button[data-stocked]', { timeout: 5000 });
+    console.log('     ', JSON.stringify((await page.innerText('#sheet-body')).slice(0, 260)));
+    await shot('13-stocking-list');
+    const first = await page.innerText('button[data-stocked] b');
+    await page.tap('button[data-stocked]');
+    await page.waitForFunction((n) => document.querySelector('#sheet-body h2')?.textContent === n, first, { timeout: 5000 });
+    await page.waitForTimeout(2500);
+    await shot('14-stocked-stretch');
+    await page.tap('#sheet-close');
+  });
+  await step('search finds a river and opens it', async () => {
+    await page.tap('#btn-search');
+    await page.fill('#search-input', 'toccoa');
+    await page.waitForSelector('button[data-result]', { timeout: 5000 });
+    console.log('     ', JSON.stringify((await page.innerText('#search-results')).slice(0, 420)));
+    await shot('15-search');
+    await page.tap('button[data-result]');
+    await page.waitForSelector('#sheet:not([hidden]) h2', { timeout: 5000 });
+    const title = await page.innerText('#sheet-body h2');
+    if (!/Toccoa/i.test(title)) throw new Error('opened ' + title);
+    if (!(await page.isHidden('#search'))) throw new Error('search still open');
+    await page.waitForTimeout(3000);
+    await shot('16-search-result');
+    await page.tap('#sheet-close');
+  });
+  await step('search finds access points, land and gauges', async () => {
+    for (const [q, kind] of [['buford hatchery', 'Access points'], ['cohutta', 'Public land'], ['helen', 'Stream gauges']]) {
+      await page.tap('#btn-search');
+      await page.fill('#search-input', q);
+      await page.waitForSelector('button[data-result]', { timeout: 5000 });
+      const text = await page.innerText('#search-results');
+      if (!text.toUpperCase().includes(kind.toUpperCase())) throw new Error(q + ' gave no ' + kind + ': ' + text.slice(0, 120));
+      await page.tap('button[data-result]');
+      await page.waitForSelector('#sheet:not([hidden]) h2', { timeout: 5000 });
+      console.log('      ' + q + ' -> ' + (await page.innerText('#sheet-body h2')));
+      await page.tap('#sheet-close');
+    }
+    await page.tap('#btn-search'); await page.fill('#search-input', 'zzzz');
+    await page.waitForFunction(() => /Nothing found/.test(document.getElementById('search-results').textContent));
+    await page.tap('#search-close');
+  });
+  // Back to Smith Creek for the steps below.
+  await page.evaluate(([la, lo]) => localStorage.setItem('ga-trout-view', JSON.stringify({ lat: la, lon: lo, zoom: 14 })), [lat, lon]);
+  await page.reload();
+  await page.waitForSelector('.gauge-icon', { timeout: 30000 });
+  await page.waitForTimeout(4000);
   await step('layers panel', async () => { await page.tap('#btn-layers'); await page.waitForSelector('#basemaps'); await shot('04-layers'); await page.tap('button[data-basemap=satellite]'); await page.tap('#sheet-close'); await page.waitForTimeout(4000); await shot('05-satellite'); await page.tap('#btn-layers'); await page.tap('button[data-basemap=topo]'); await page.tap('#sheet-close'); });
   await step('drop and edit a pin', async () => {
     await page.tap('#btn-pin'); await page.tap('#pin-here');
