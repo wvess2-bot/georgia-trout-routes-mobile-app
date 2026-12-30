@@ -1,0 +1,57 @@
+// Filters: decides which trout streams to pick out on the map.
+import { flowStatus } from './gauges.js';
+
+/** Trout are stressed in water this warm or warmer. */
+const TOO_WARM_F = 68;
+
+/** @typedef {'good'|'low'|'high'|'warm'|'unknown'} Conditions */
+/** @typedef {'stocked7'|'stocked14'|'good'|'notes'|'special'|'dh'} FilterId */
+/**
+ * @typedef {Object} StreamFacts
+ * @property {'week'|'fortnight'|'older'|null} stocked  how recently DNR stocked it, if it is in the stocked layer
+ * @property {Conditions} conditions
+ * @property {boolean} hasNotes
+ * @property {'standard'|'special'|'delayed-harvest'} kind
+ */
+
+/** @type {{id: FilterId, label: string}[]} */
+export const FILTERS = [
+  { id: 'stocked7', label: 'Stocked in last 7 days' },
+  { id: 'stocked14', label: 'Stocked in last 14 days' },
+  { id: 'good', label: 'Good conditions now' },
+  { id: 'notes', label: 'Has angler notes' },
+  { id: 'special', label: 'Special regulations' },
+  { id: 'dh', label: 'Delayed harvest' },
+];
+
+/**
+ * Whether a stream is likely fishing well now, from the gauge that speaks for it.
+ * Good means flow in the normal range for the date and water below 68 F where the gauge reports it.
+ * @param {{relation: string, flowCfs: number|null|undefined, normals: [number, number, number]|undefined, waterTempF: number|null|undefined}|null} gauge
+ * @returns {Conditions}
+ */
+export function conditions(gauge) {
+  if (!gauge || (gauge.relation !== 'same-stream' && gauge.relation !== 'same-basin')) return 'unknown';
+  const flow = flowStatus(gauge.flowCfs, gauge.normals);
+  if (flow === 'unknown') return 'unknown';
+  if (typeof gauge.waterTempF === 'number' && gauge.waterTempF >= TOO_WARM_F) return 'warm';
+  return flow === 'near' ? 'good' : flow === 'below' ? 'low' : 'high';
+}
+
+/**
+ * @param {FilterId[]} chosen  every one must hold
+ * @param {StreamFacts} s
+ */
+export function matches(chosen, s) {
+  return chosen.every((id) => {
+    switch (id) {
+      case 'stocked7': return s.stocked === 'week';
+      case 'stocked14': return s.stocked === 'week' || s.stocked === 'fortnight';
+      case 'good': return s.conditions === 'good';
+      case 'notes': return s.hasNotes;
+      case 'special': return s.kind !== 'standard';
+      case 'dh': return s.kind === 'delayed-harvest';
+      default: return true;
+    }
+  });
+}

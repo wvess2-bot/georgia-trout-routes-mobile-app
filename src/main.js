@@ -8,6 +8,7 @@ import { parseStocked, stockedNear } from './stocking.js';
 import { createSearch } from './search.js';
 import { routeDetails } from './routes.js';
 import { createNotes } from './notes.js';
+import { FILTERS, conditions, matches } from './filters.js';
 
 const USGS = 'https://api.waterdata.usgs.gov';
 const GEORGIA_BBOX = '-85.7,30.3,-80.7,35.1';
@@ -348,6 +349,7 @@ async function loadStocked() {
     writeJson('ga-trout-stocked', { t: stockedAt, data: fresh });
   } catch { /* offline or DNR unavailable: keep the last copy */ }
   drawStocked();
+  if (activeFilters.length) applyFilters();
 }
 
 /** @param {import('./stocking.js').StockedStretch} s */
@@ -535,6 +537,7 @@ function showStream(props, point) {
     d.delayedHarvest ? '<span class="badge dh">Delayed harvest</span>' : '',
     d.specialRegulation ? '<span class="badge special">Special regulations</span>' : '',
     d.heavilyStocked ? '<span class="badge stocked">Heavily stocked</span>' : '',
+    CONDITION_WORDS[conditionsAt(near)] ? `<span class="badge ${conditionsAt(near) === 'good' ? 'near' : conditionsAt(near) === 'low' ? 'below' : 'above'}">${CONDITION_WORDS[conditionsAt(near)]}</span>` : '',
   ].join('');
   const lastStocked = stockedNear(point, stocked);
   const note = streamNotes.for(d.name ?? '', d.basin ?? '');
@@ -998,6 +1001,105 @@ function showMenu(message) {
 }
 el('btn-menu').addEventListener('click', () => showMenu());
 
+// ---------- filters ----------
+
+/** @type {import('./filters.js').FilterId[]} */
+let activeFilters = readJson('ga-trout-filters', []).filter((/** @type {string} */ id) => FILTERS.some((f) => f.id === id));
+/** What does not change about a stream piece: where it is and which gauge speaks for it. @type {Map<any, {mid: {lat: number, lon: number}, samples: {lat: number, lon: number}[], gauge: {gauge: {id: string}, relation: string}|null}>} */
+const streamFixed = new Map();
+const CONDITION_WORDS = { good: 'Good conditions now', low: 'Flow below normal', high: 'Flow above normal', warm: 'Water too warm for trout', unknown: '' };
+
+/** @param {any} f  a stream piece from the snapshot */
+function fixedFacts(f) {
+  let fixed = streamFixed.get(f);
+  if (!fixed) {
+    const line = f.geometry.type === 'MultiLineString' ? f.geometry.coordinates.flat() : f.geometry.coordinates;
+    const at = (/** @type {number} */ t) => { const [lon, lat] = line[Math.min(line.length - 1, Math.floor(t * line.length))]; return { lat, lon }; };
+    const mid = at(0.5);
+    fixed = { mid, samples: [at(0), at(0.25), mid, at(0.75), at(1)], gauge: streamGauge(mid, { name: f.properties.Name ?? '', basin: f.properties.Basin ?? '' }, gauges) };
+    streamFixed.set(f, fixed);
+  }
+  return fixed;
+}
+
+/** @param {{gauge: {id: string}, relation: string}|null} near */
+const conditionsAt = (near) => conditions(near && { relation: near.relation, flowCfs: readings.get(near.gauge.id)?.flowCfs, normals: normalsToday(near.gauge.id), waterTempF: readings.get(near.gauge.id)?.waterTempF });
+
+/** @param {any} f @returns {import('./filters.js').StreamFacts} */
+function streamFacts(f) {
+  const fixed = fixedFacts(f);
+  /** @type {import('./stocking.js').StockedStretch|null} */
+  let hit = null;
+  for (const p of fixed.samples) {
+    const near = stocked.filter((st) => st.lines.some((l) => l.some(([lon, lat]) => Math.abs(lat - p.lat) < 0.02 && Math.abs(lon - p.lon) < 0.02)));
+    const found = near.length ? stockedNear(p, near) : null;
+    if (found && (!hit || found.daysAgo < hit.daysAgo)) hit = found;
+  }
+  return { stocked: hit?.recency ?? null, conditions: conditionsAt(fixed.gauge), hasNotes: !!streamNotes.for(f.properties.Name ?? '', f.properties.Basin ?? ''), kind: f.properties.kind };
+}
+
+/** Stream pieces that pass the chosen filters. @type {Set<any>} */
+let filtered = new Set();
+
+/** Picks out the streams that pass the chosen filters and fades the rest. */
+function applyFilters() {
+  el('btn-filter').classList.toggle('on', activeFilters.length > 0);
+  filtered = new Set();
+  for (const [f, layer] of streamLayers) {
+    const pass = !activeFilters.length || matches(activeFilters, streamFacts(f));
+    if (pass && activeFilters.length) filtered.add(f);
+    layer.setStyle({ opacity: pass ? 0.95 : 0.13 });
+  }
+}
+
+function showFilters() {
+  const here = meMarker ? meMarker.getLatLng() : map.getCenter();
+  // One line per stream, nearest piece first.
+  /** @type {Map<string, {f: any, miles: number}>} */
+  const byStream = new Map();
+  for (const f of filtered) {
+    if (!f.properties.Name) continue;
+    const mid = fixedFacts(f).mid;
+    const miles = distanceMiles({ lat: here.lat, lon: here.lng }, mid);
+    const key = `${f.properties.Name}|${f.properties.Basin}`;
+    if (!byStream.has(key) || miles < /** @type {{miles: number}} */ (byStream.get(key)).miles) byStream.set(key, { f, miles });
+  }
+  const list = [...byStream.values()].sort((a, b) => a.miles - b.miles);
+  const shown = list.slice(0, 40);
+  const content = openSheet(`<h2>Filter streams</h2>
+    <p class="small">Streams that pass every ticked filter stay bright; the rest fade.</p>
+    ${FILTERS.map((f) => `<label class="check"><input type="checkbox" data-filter="${f.id}" ${activeFilters.includes(f.id) ? 'checked' : ''}>${f.label}</label>`).join('')}
+    ${activeFilters.length ? `<div class="row"><button type="button" class="plain" id="clear-filters">Clear filters</button></div>
+      <h3>${list.length} ${list.length === 1 ? 'stream' : 'streams'} match</h3>
+      ${shown.map(({ f, miles }, i) => `<button type="button" class="card" data-match="${i}"><b>${esc(f.properties.Name)}</b><br><span class="small">${esc(f.properties.Basin)} basin · ${miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi ${meMarker ? 'from you' : 'from map centre'}</span></button>`).join('')}
+      ${list.length > shown.length ? `<p class="small">Showing the nearest ${shown.length}.</p>` : ''}
+      ${list.length ? '' : '<p class="small">Nothing matches right now.</p>'}` : ''}
+    <p class="notice">Good conditions means the gauge for the stream (on it, or the nearest in the same river basin) reads within its normal range for today, and under 68°F where it reports water temperature. Many small streams have no such gauge and never match. Stocking comes from Georgia DNR's stocked-streams layer${stockedAt ? `, read ${ago(stockedAt)}` : ''}; readings${readingsAt ? ` from ${ago(readingsAt)}` : ' not loaded yet'}.</p>`);
+  content.addEventListener('change', (e) => {
+    const id = /** @type {import('./filters.js').FilterId|undefined} */ (/** @type {HTMLInputElement} */ (e.target).dataset.filter);
+    if (!id) return;
+    activeFilters = /** @type {HTMLInputElement} */ (e.target).checked ? [...activeFilters, id] : activeFilters.filter((x) => x !== id);
+    writeJson('ga-trout-filters', activeFilters);
+    applyFilters();
+    showFilters();
+  });
+  content.addEventListener('click', (e) => {
+    const target = /** @type {HTMLElement} */ (e.target);
+    if (target.closest('#clear-filters')) { activeFilters = []; writeJson('ga-trout-filters', activeFilters); applyFilters(); showFilters(); return; }
+    const b = /** @type {HTMLElement|null} */ (target.closest('button[data-match]'));
+    const pick = b && shown[Number(b.dataset.match)];
+    if (!pick) return;
+    const mid = fixedFacts(pick.f).mid;
+    following = false;
+    el('btn-locate').classList.remove('on');
+    map.setView([mid.lat, mid.lon], Math.max(map.getZoom(), 13), { animate: false });
+    if (!layerPrefs.streams) { layerPrefs.streams = true; writeJson('ga-trout-layers', layerPrefs); applyLayers(); }
+    selectStream(streamLayers.get(pick.f) ?? null);
+    showStream(pick.f.properties, mid);
+  });
+}
+el('btn-filter').addEventListener('click', showFilters);
+
 // ---------- search ----------
 
 /** @type {ReturnType<typeof createSearch>|null} */ let search = null;
@@ -1107,7 +1209,7 @@ showLayer('pins', pinGroup);
 drawPins();
 restoreCachedReadings();
 restoreCachedStocked();
-loadSnapshot().then(() => { paintGauges(); updateStatus(); loadReadings(); loadStocked(); }).catch(() => flash('Could not load the map data. Check your connection and reopen the app.'));
+loadSnapshot().then(() => { paintGauges(); updateStatus(); applyFilters(); loadReadings().then(() => { if (activeFilters.length) applyFilters(); }); loadStocked(); }).catch(() => flash('Could not load the map data. Check your connection and reopen the app.'));
 
 window.addEventListener('online', () => { updateStatus(); loadReadings(); loadStocked(); });
 window.addEventListener('offline', updateStatus);

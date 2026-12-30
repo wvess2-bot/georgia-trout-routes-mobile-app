@@ -140,3 +140,9 @@ streams and land still work without signal.
 - **Gauge for a stream**: the stream card prefers a gauge named for the stream, then the nearest gauge in the same river basin, then the nearest of all, and says which it is. A gauge's basin comes from its USGS hydrologic unit.
 - **Coordinates and directions**: every gauge, access point, stocked stretch, road, trail and pin panel shows coordinates with directions links for Google Maps and Apple Maps.
 - **Angler notes**: short bullets for 55 well-known trout streams, written for this app from public web pages and fishing reports found by web search, with their sources listed. They are kept in `data/stream-notes.json` (merged by `scripts/merge-notes.mjs`), matched to streams by name and basin. The research could not open pages in full, so the notes rest on search-result summaries and say so in the app. No guidebook text was used.
+
+## Addition: stream filters (2026-12-30)
+
+- A Filter button picks out streams that pass every ticked filter and fades the rest: stocked in the last 7 or 14 days, good conditions now, has angler notes, special regulations, delayed harvest. The panel lists the matching streams nearest first.
+- **Good conditions** means the stream's gauge (on it, or nearest in the same basin) reads inside its normal range for the date, and under 68°F where it reports water temperature. Streams without such a gauge never match. Stream cards show the same verdict as a badge.
+- **Not built**: crowding from Google Maps "popular times". Google offers no way for an app to read it, and collecting it over time would need a server.

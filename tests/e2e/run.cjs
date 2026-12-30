@@ -78,7 +78,7 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
   });
   await step('stocking list jumps to a stream', async () => {
     // The gauge panel from the previous step is still open: every tool button must stay reachable above it.
-    for (const id of ['btn-search', 'btn-layers', 'btn-locate', 'btn-pin', 'btn-menu']) {
+    for (const id of ['btn-search', 'btn-filter', 'btn-layers', 'btn-locate', 'btn-pin', 'btn-menu']) {
       const ok = await page.evaluate((i) => { const r = document.getElementById(i).getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('button')?.id === i; }, id);
       if (!ok) throw new Error(id + ' is covered');
     }
@@ -168,6 +168,30 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
   await page.reload();
   await page.waitForSelector('.gauge-icon', { timeout: 30000 });
   await page.waitForTimeout(4000);
+  await step('filters pick out matching streams', async () => {
+    await page.tap('#btn-filter');
+    await page.check('input[data-filter="dh"]');
+    await page.waitForSelector('button[data-match]', { timeout: 5000 });
+    const text = await page.innerText('#sheet-body');
+    console.log('     ', JSON.stringify(text.match(/\d+ streams? match[\s\S]{0,120}/)?.[0]));
+    if (!/Smith Creek/.test(text)) throw new Error('Smith Creek is delayed harvest but not listed');
+    if (!(await page.evaluate(() => document.getElementById('btn-filter').classList.contains('on')))) throw new Error('filter button not lit');
+    await shot('22-filters');
+    await page.check('input[data-filter="good"]');
+    await page.waitForTimeout(400);
+    console.log('      + good conditions:', JSON.stringify((await page.innerText('#sheet-body')).match(/\d+ streams? match|Nothing matches/)?.[0]));
+    await page.uncheck('input[data-filter="good"]');
+    await page.waitForSelector('button[data-match]');
+    await page.tap('button[data-match]');
+    await page.waitForSelector('#sheet:not([hidden]) h2', { timeout: 5000 });
+    console.log('      opened', await page.innerText('#sheet-body h2'));
+    await page.waitForTimeout(1500);
+    await shot('23-filtered-map');
+    await page.tap('#btn-filter');
+    await page.tap('#clear-filters');
+    if (await page.evaluate(() => document.getElementById('btn-filter').classList.contains('on'))) throw new Error('filter still on');
+    await page.tap('#sheet-close');
+  });
   await step('layers panel', async () => { await page.tap('#btn-layers'); await page.waitForSelector('#basemaps'); await shot('04-layers'); await page.tap('button[data-basemap=satellite]'); await page.tap('#sheet-close'); await page.waitForTimeout(4000); await shot('05-satellite'); await page.tap('#btn-layers'); await page.tap('button[data-basemap=topo]'); await page.tap('#sheet-close'); });
   await step('drop and edit a pin', async () => {
     await page.tap('#btn-pin'); await page.tap('#pin-here');
