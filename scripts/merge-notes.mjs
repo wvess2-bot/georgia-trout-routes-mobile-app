@@ -11,7 +11,7 @@ for (const file of files) {
     if (!known.has(`${n.name}|${n.basin}`)) { console.log(`skipped, not a mapped trout stream: ${n.name} (${n.basin})`); continue; }
     const bullets = (n.bullets ?? []).map((/** @type {string} */ b) => String(b).trim()).filter(Boolean);
     if (!bullets.length) { console.log(`skipped, no notes: ${n.name}`); continue; }
-    notes.push({ name: n.name, basin: n.basin, bullets, sources: (n.sources ?? []).map((/** @type {any} */ s) => ({ title: s.title, url: s.url, year: s.year ?? null })) });
+    notes.push({ name: n.name, basin: n.basin, bullets, sources: (n.sources ?? []).map((/** @type {any} */ s) => ({ title: s.title, url: s.url, year: s.year ?? null, opened: s.opened === true })) });
   }
 }
 notes.sort((a, b) => a.name.localeCompare(b.name));

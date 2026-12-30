@@ -33,6 +33,11 @@ describe('stream notes', () => {
     expect(odd.for('X Creek', 'Coosa')?.sources).toEqual([]);
   });
 
+  it('says whether each source was read in full or only seen as a search summary', () => {
+    const mixed = createNotes({ compiled: '2026-12-30', notes: [{ name: 'X Creek', basin: 'Coosa', bullets: ['b'], sources: [{ title: 'read', url: 'https://a.example/1', year: 2026, opened: true }, { title: 'summary', url: 'https://a.example/2', year: 2025, opened: false }, { title: 'old file', url: 'https://a.example/3', year: 2024 }] }] });
+    expect(mixed.for('X Creek', 'Coosa')?.sources.map((s) => s.opened)).toEqual([true, false, false]);
+  });
+
   it('copes with no notes file', () => {
     expect(createNotes(null).for('Smith Creek', 'Chattahoochee')).toBeNull();
   });

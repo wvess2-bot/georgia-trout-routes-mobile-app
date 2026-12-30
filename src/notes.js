@@ -1,7 +1,7 @@
 // Notes: angler's notes per trout stream, compiled from public web sources.
 
 /**
- * @typedef {{title: string, url: string, year: number|null}} NoteSource
+ * @typedef {{title: string, url: string, year: number|null, opened: boolean}} NoteSource  opened: the page was read in full
  * @typedef {Object} StreamNote
  * @property {string[]} bullets
  * @property {NoteSource[]} sources  newest first
@@ -20,7 +20,7 @@ export function createNotes(data) {
     if (!n.name || !bullets.length) continue;
     const sources = (n.sources ?? [])
       .filter((/** @type {any} */ s) => typeof s?.url === 'string' && /^https?:\/\//i.test(s.url))
-      .map((/** @type {any} */ s) => ({ title: String(s.title || s.url), url: s.url, year: typeof s.year === 'number' ? s.year : null }))
+      .map((/** @type {any} */ s) => ({ title: String(s.title || s.url), url: s.url, year: typeof s.year === 'number' ? s.year : null, opened: s.opened === true }))
       .sort((/** @type {NoteSource} */ a, /** @type {NoteSource} */ b) => (b.year ?? 0) - (a.year ?? 0));
     byStream.set(`${n.name}|${n.basin}`, { bullets, sources, compiled: String(data.compiled ?? '') });
   }

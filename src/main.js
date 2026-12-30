@@ -543,8 +543,8 @@ function showStream(props, point) {
   const note = streamNotes.for(d.name ?? '', d.basin ?? '');
   const noteHtml = note ? `<h3>Angler notes</h3><ul class="notes">${note.bullets.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>
     <details class="sources"><summary>Sources and caution</summary>
-      <p class="small">Written for this app from public web pages and fishing reports found by web search on ${esc(note.compiled)}; newer reports were preferred. Nobody has checked these on the water, and details such as phone numbers, closures and access can be wrong or out of date.</p>
-      ${note.sources.length ? `<ul class="small">${note.sources.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a>${s.year ? ` (${s.year})` : ''}</li>`).join('')}</ul>` : ''}
+      <p class="small">Written for this app on ${esc(note.compiled)} from public web pages, agency reports, fly shop reports and forum posts; newer reports were preferred. Nobody has checked these on the water, and closures, stocking and access change, so confirm before a long drive. Sources marked “summary only” could not be opened and were read only as search-result summaries.</p>
+      ${note.sources.length ? `<ul class="small">${note.sources.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a>${s.year ? ` (${s.year})` : ''}${s.opened ? '' : ' · summary only'}</li>`).join('')}</ul>` : ''}
     </details>` : '';
   const reg = d.regulationText
     ? `<div class="reg">${esc(d.regulationText)}</div>`
