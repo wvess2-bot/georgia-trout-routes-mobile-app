@@ -225,6 +225,32 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
     await page.tap('#btn-menu'); await page.tap('#sheet-close');
   });
 
+  await step('lidar background and distance filter', async () => {
+    await page.tap('#btn-layers');
+    const names = await page.locator('#basemaps button').allInnerTexts();
+    if (names.join(',') !== 'Topo,Satellite,Lidar') throw new Error('backgrounds: ' + names);
+    await page.tap('#basemaps button[data-basemap="lidar"]');
+    await page.tap('#sheet-close');
+    await page.waitForFunction(() => [...document.querySelectorAll('.leaflet-tile-loaded')].some((t) => t.src.includes('elevation.nationalmap.gov') && t.naturalWidth === 256), null, { timeout: 45000 });
+    await page.waitForTimeout(2500);
+    await shot('31-lidar');
+    await page.tap('#btn-layers');
+    await page.tap('#basemaps button[data-basemap="topo"]');
+    await page.tap('#sheet-close');
+    await page.tap('#btn-filter');
+    await page.tap('button[data-miles="25"]');
+    await page.waitForSelector('button[data-match]', { timeout: 8000 });
+    const text = await page.innerText('#sheet-body');
+    const count = Number(text.match(/(\d+) streams? match/i)?.[1]);
+    const miles = [...text.matchAll(/· (\d+(?:\.\d+)?) mi /g)].map((m) => Number(m[1]));
+    console.log('      within 25 mi:', count, 'streams; farthest listed', Math.max(...miles));
+    if (!count || miles.some((m) => m > 25)) throw new Error('distance filter let a far stream through');
+    if (!(await page.evaluate(() => document.getElementById('btn-filter').classList.contains('on')))) throw new Error('filter button not lit');
+    await shot('32-distance-filter');
+    await page.tap('#clear-filters');
+    await page.tap('#sheet-close');
+  });
+
   await step('stream card shows rain and the forecast', async () => {
     await page.tap('#btn-menu');
     await page.tap('#open-today');

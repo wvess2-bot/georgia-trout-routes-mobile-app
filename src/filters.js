@@ -14,6 +14,7 @@ const TOO_WARM_F = 68;
  * @property {boolean} hasNotes
  * @property {boolean} quiet  a small creek that little has been written about
  * @property {'standard'|'special'|'delayed-harvest'} kind
+ * @property {number} [miles]  straight-line miles from the angler
  */
 
 /** @type {{id: FilterId, label: string}[]} */
@@ -45,8 +46,10 @@ export function conditions(gauge) {
 /**
  * @param {FilterId[]} chosen  every one must hold
  * @param {StreamFacts} s
+ * @param {number} [maxMiles]  0 for any distance
  */
-export function matches(chosen, s) {
+export function matches(chosen, s, maxMiles = 0) {
+  if (maxMiles && (s.miles ?? 0) > maxMiles) return false;
   return chosen.every((id) => {
     switch (id) {
       case 'stocked7': return s.stocked === 'week';

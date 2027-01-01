@@ -1,10 +1,10 @@
 // Service worker: keeps the app, its data snapshot and saved map areas available without signal.
-const APP_CACHE = 'ga-trout-app-v14';
-const TILE_HOST = 'basemap.nationalmap.gov';
+const APP_CACHE = 'ga-trout-app-v15';
+const TILE_HOSTS = ['basemap.nationalmap.gov'];
 const SHELL = [
   './', 'index.html', 'app.css', 'manifest.webmanifest',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css',
-  'src/main.js', 'src/streams.js', 'src/gauges.js', 'src/land.js', 'src/pins.js', 'src/offline.js', 'src/stocking.js', 'src/search.js', 'src/routes.js', 'src/notes.js', 'src/filters.js', 'src/weather.js', 'src/today.js', 'src/views.js',
+  'src/main.js', 'src/streams.js', 'src/gauges.js', 'src/land.js', 'src/pins.js', 'src/offline.js', 'src/stocking.js', 'src/search.js', 'src/routes.js', 'src/notes.js', 'src/filters.js', 'src/weather.js', 'src/today.js', 'src/views.js', 'src/basemaps.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
   'data/trout-streams.geojson', 'data/land.geojson', 'data/access.geojson', 'data/routes.geojson', 'data/stream-notes.json', 'data/gauges.json', 'data/normals.json', 'data/meta.json',
 ];
@@ -25,7 +25,7 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
 
-  if (url.hostname === TILE_HOST) {
+  if (TILE_HOSTS.includes(url.hostname)) {
     // Map tiles: a saved area's copy if there is one, otherwise the network.
     event.respondWith(caches.match(request.url).then((hit) => hit ?? fetch(request)));
     return;

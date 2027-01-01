@@ -11,15 +11,12 @@ import { createNotes } from './notes.js';
 import { FILTERS, conditions, matches } from './filters.js';
 import { parseRain, rainNear, forecastUrl, parseForecast } from './weather.js';
 import { rankStreams } from './today.js';
+import { BASEMAPS } from './basemaps.js';
 import { VIEWS, DEFAULT_VIEW, CONDITION_COLORS, streamLook, layerOn } from './views.js';
 
 const USGS = 'https://api.waterdata.usgs.gov';
 const GEORGIA_BBOX = '-85.7,30.3,-80.7,35.1';
 const REGULATIONS_URL = 'https://www.eregulations.com/georgia/fishing/trout-fishing/';
-const BASEMAPS = {
-  topo: { label: 'Topo', url: 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}' },
-  satellite: { label: 'Satellite', url: 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}' },
-};
 const STATUS_WORDS = { below: 'Below normal', near: 'Near normal', above: 'Above normal', unknown: 'Normal range unknown' };
 const READINGS_MAX_AGE_MS = 15 * 60 * 1000;
 const STOCKED_URL = 'https://services6.arcgis.com/9QlSLDqa0P1cHLhu/arcgis/rest/services/Recently_Stocked_Streams/FeatureServer/0/query?where=1%3D1&outFields=Name,LastStock&f=geojson&geometryPrecision=5';
@@ -150,7 +147,9 @@ map.on('moveend', () => {
 /** @type {Record<string, L.TileLayer>} */
 const basemapLayers = {};
 for (const [id, b] of Object.entries(BASEMAPS)) {
-  basemapLayers[id] = L.tileLayer(b.url, { maxNativeZoom: 16, maxZoom: 17, crossOrigin: true, attribution: 'Basemap: USGS The National Map' });
+  const layer = L.tileLayer('', { maxNativeZoom: b.maxNativeZoom, maxZoom: 17, crossOrigin: true, attribution: b.credit });
+  layer.getTileUrl = (coords) => b.url({ z: coords.z, x: coords.x, y: coords.y });
+  basemapLayers[id] = layer;
 }
 function applyBasemap() {
   for (const [id, layer] of Object.entries(basemapLayers)) {
@@ -404,7 +403,7 @@ async function loadStocked() {
     writeJson('ga-trout-stocked', { t: stockedAt, data: fresh });
   } catch { /* offline or DNR unavailable: keep the last copy */ }
   drawStocked();
-  if (activeFilters.length) applyFilters();
+  if (filtersOn()) applyFilters();
 }
 
 /** @param {import('./stocking.js').StockedStretch} s */
@@ -926,7 +925,9 @@ function showLayers() {
   /** @param {string} id @param {string} label */
   const check = (id, label) => `<label class="check"><input type="checkbox" data-layer="${id}" ${/** @type {any} */ (layerPrefs)[id] ? 'checked' : ''}>${label}</label>`;
   const content = openSheet(`<h2>Layers</h2>
+    <h3>Map background</h3>
     <div class="types" id="basemaps">${Object.entries(BASEMAPS).map(([id, b]) => `<button type="button" data-basemap="${id}" class="${layerPrefs.basemap === id ? 'on' : ''}">${b.label}</button>`).join('')}</div>
+    <p class="small">Lidar is bare-ground terrain shading from USGS laser surveys: it shows old roadbeds, benches and the shape of the stream bottom under the trees. It loads more slowly and needs a connection.</p>
     ${check('streams', 'Trout streams')}${check('stocked', 'Recently stocked')}${check('roads', 'Forest roads (zoom in to see)')}${check('closedRoads', 'Gated forest roads, closed to vehicles (zoom in to see)')}${check('trails', 'Forest trails (zoom in to see)')}${check('land', 'Public land')}${check('gauges', 'Stream gauges')}${check('access', 'Access points (zoom in to see)')}${check('pins', 'My pins')}
     ${mapView === 'access' ? '<p class="small">The Access view always shows public land, forest roads, trails and access points, and hides gauges and stocking.</p>' : ''}
     <h3>Key: ${VIEWS.find((v) => v.id === mapView)?.label} view</h3>
@@ -983,8 +984,6 @@ el('btn-layers').addEventListener('click', showLayers);
 const areas = createAreaStore(storage);
 const canSaveOffline = 'caches' in window;
 
-/** @param {string} template @param {{z: number, x: number, y: number}} t */
-const tileUrl = (template, t) => template.replace('{z}', String(t.z)).replace('{x}', String(t.x)).replace('{y}', String(t.y));
 
 function showSaveArea() {
   const b = map.getBounds();
@@ -992,6 +991,7 @@ function showSaveArea() {
   const plan = planArea(bounds, map.getZoom());
   const basemapId = layerPrefs.basemap in BASEMAPS ? layerPrefs.basemap : 'topo';
   const basemap = BASEMAPS[/** @type {keyof typeof BASEMAPS} */ (basemapId)];
+  if (basemapId === 'lidar') return openSheet('<h2>Save this area</h2><p>The lidar map is drawn on request by USGS and cannot be saved for offline use. Switch to Topo or Satellite in Layers, then save.</p>');
   if (!canSaveOffline) return openSheet('<h2>Save this area</h2><p>This browser cannot store maps offline. Open the app from its https address and add it to your Home Screen.</p>');
   if (!plan.ok) return openSheet('<h2>Save this area</h2><p>This area is too big to save with enough detail. Zoom in until the stretch you plan to fish fills the screen, then try again.</p><div class="row"><button type="button" class="plain" id="back-menu">Back</button></div>'), el('back-menu').addEventListener('click', () => showMenu());
   openSheet(`<h2>Save this area</h2>
@@ -1014,7 +1014,7 @@ function showSaveArea() {
     const queue = [...plan.tiles];
     const worker = async () => {
       for (let t = queue.pop(); t; t = queue.pop()) {
-        const url = tileUrl(basemap.url, t);
+        const url = basemap.url(t);
         try {
           const res = await fetch(url, { mode: 'cors' });
           if (!res.ok) throw new Error(String(res.status));
@@ -1095,6 +1095,11 @@ el('btn-menu').addEventListener('click', () => showMenu());
 
 /** @type {import('./filters.js').FilterId[]} */
 let activeFilters = readJson('ga-trout-filters', []).filter((/** @type {string} */ id) => FILTERS.some((f) => f.id === id));
+/** Straight-line miles the filter keeps streams within; 0 is any distance. @type {number} */
+let filterMiles = [25, 50, 100].includes(readJson('ga-trout-filter-miles', 0)) ? readJson('ga-trout-filter-miles', 0) : 0;
+/** Where that distance is measured from, fixed when the filter is set. @type {{lat: number, lon: number}|null} */
+let filterFrom = readJson('ga-trout-filter-from', null);
+const filtersOn = () => activeFilters.length > 0 || filterMiles > 0;
 /** What does not change about a stream piece: where it is and which gauge speaks for it. @type {Map<any, {mid: {lat: number, lon: number}, samples: {lat: number, lon: number}[], gauge: {gauge: {id: string}, relation: string}|null}>} */
 const streamFixed = new Map();
 const CONDITION_WORDS = { good: 'Good conditions now', low: 'Flow below normal', high: 'Flow above normal', warm: 'Water too warm for trout', unknown: '' };
@@ -1168,17 +1173,18 @@ el('views').addEventListener('click', (e) => {
 
 /** Picks out the streams that pass the chosen filters and fades the rest. */
 function applyFilters() {
-  el('btn-filter').classList.toggle('on', activeFilters.length > 0);
+  el('btn-filter').classList.toggle('on', filtersOn());
   filtered = new Set();
   for (const [f, layer] of streamLayers) {
-    const pass = !activeFilters.length || matches(activeFilters, streamFacts(f));
-    if (pass && activeFilters.length) filtered.add(f);
+    const pass = !filtersOn() || matches(activeFilters, { ...streamFacts(f), miles: filterMiles && filterFrom ? distanceMiles(filterFrom, fixedFacts(f).mid) : 0 }, filterMiles);
+    if (pass && filtersOn()) filtered.add(f);
     layer.setStyle({ opacity: pass ? 0.95 : 0.13 });
   }
 }
 
 function showFilters() {
-  const here = meMarker ? meMarker.getLatLng() : map.getCenter();
+  const at = meMarker ? meMarker.getLatLng() : map.getCenter();
+  const here = filterMiles && filterFrom ? { lat: filterFrom.lat, lng: filterFrom.lon } : at;
   // One line per stream, nearest piece first.
   /** @type {Map<string, {f: any, miles: number}>} */
   const byStream = new Map();
@@ -1195,7 +1201,10 @@ function showFilters() {
     <div class="row"><button type="button" class="primary" id="filters-today">Where to fish today</button></div>
     <p class="small">Streams that pass every ticked filter stay bright; the rest fade.</p>
     ${FILTERS.map((f) => `<label class="check"><input type="checkbox" data-filter="${f.id}" ${activeFilters.includes(f.id) ? 'checked' : ''}>${f.label}</label>`).join('')}
-    ${activeFilters.length ? `<div class="row"><button type="button" class="plain" id="clear-filters">Clear filters</button></div>
+    <h3>Distance</h3>
+    <div class="drives">${[0, 25, 50, 100].map((m) => `<button type="button" class="drive ${m === filterMiles ? 'on' : ''}" data-miles="${m}">${m ? `${m} mi` : 'Any'}</button>`).join('')}</div>
+    <p class="small">Straight-line miles from ${meMarker ? 'you' : 'the middle of the map'}, measured when you pick. Road miles are longer, often by a third or more in the mountains.</p>
+    ${filtersOn() ? `<div class="row"><button type="button" class="plain" id="clear-filters">Clear filters</button></div>
       <h3>${list.length} ${list.length === 1 ? 'stream' : 'streams'} match</h3>
       ${shown.map(({ f, miles }, i) => `<button type="button" class="card" data-match="${i}"><b>${esc(f.properties.Name)}</b><br><span class="small">${esc(f.properties.Basin)} basin · ${miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi ${meMarker ? 'from you' : 'from map centre'}</span></button>`).join('')}
       ${list.length > shown.length ? `<p class="small">Showing the nearest ${shown.length}.</p>` : ''}
@@ -1212,7 +1221,18 @@ function showFilters() {
   content.addEventListener('click', (e) => {
     const target = /** @type {HTMLElement} */ (e.target);
     if (target.closest('#filters-today')) { showToday(); return; }
-    if (target.closest('#clear-filters')) { activeFilters = []; writeJson('ga-trout-filters', activeFilters); applyFilters(); showFilters(); return; }
+    const far = /** @type {HTMLElement|null} */ (target.closest('button[data-miles]'));
+    if (far) {
+      filterMiles = Number(far.dataset.miles);
+      const at = meMarker ? meMarker.getLatLng() : map.getCenter();
+      filterFrom = filterMiles ? { lat: at.lat, lon: at.lng } : null;
+      writeJson('ga-trout-filter-miles', filterMiles);
+      writeJson('ga-trout-filter-from', filterFrom);
+      applyFilters();
+      showFilters();
+      return;
+    }
+    if (target.closest('#clear-filters')) { activeFilters = []; filterMiles = 0; filterFrom = null; writeJson('ga-trout-filters', activeFilters); writeJson('ga-trout-filter-miles', 0); writeJson('ga-trout-filter-from', null); applyFilters(); showFilters(); return; }
     const b = /** @type {HTMLElement|null} */ (target.closest('button[data-match]'));
     const pick = b && shown[Number(b.dataset.match)];
     if (!pick) return;
@@ -1454,7 +1474,7 @@ restoreCachedReadings();
 restoreCachedStocked();
 restoreCachedRain();
 loadRain();
-loadSnapshot().then(() => { setView(mapView); paintGauges(); updateStatus(); applyFilters(); loadReadings().then(() => { if (activeFilters.length) applyFilters(); }); loadStocked(); }).catch(() => flash('Could not load the map data. Check your connection and reopen the app.'));
+loadSnapshot().then(() => { setView(mapView); paintGauges(); updateStatus(); applyFilters(); loadReadings().then(() => { if (filtersOn()) applyFilters(); }); loadStocked(); }).catch(() => flash('Could not load the map data. Check your connection and reopen the app.'));
 
 window.addEventListener('online', () => { updateStatus(); loadReadings(); loadStocked(); loadRain(); });
 window.addEventListener('offline', updateStatus);

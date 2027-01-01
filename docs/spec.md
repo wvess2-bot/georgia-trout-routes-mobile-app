@@ -164,3 +164,8 @@ streams and land still work without signal.
 
 - A double tap on the map zooms in one level on the spot tapped and puts away any card the first tap opened. The app handles this itself; the map library's double-click zoom stays for a mouse.
 - On a gauge card, tapping a day on the 7-day chart shows that day's average flow (or the latest reading for "now").
+
+## Addition: lidar background and distance filter (2027-01-01)
+
+- **Map background** in Layers offers Topo, Satellite and Lidar. Lidar is a grey hillshade drawn tile by tile by the USGS 3DEP elevation service (`src/basemaps.js`); it needs a connection and is not saved for offline use.
+- **Distance** in the Filter panel keeps streams within 25, 50 or 100 straight-line miles of the angler (or the middle of the map), measured when chosen. It is not road distance: that would need a routing service.

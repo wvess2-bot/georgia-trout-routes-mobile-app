@@ -62,6 +62,16 @@ describe('filtering streams', () => {
     expect(matches(['quiet'], { ...allen, quiet: true })).toBe(true);
     expect(matches(['quiet'], smith)).toBe(false);
   });
+  it('keeps only streams within the chosen distance', () => {
+    expect(matches([], { ...smith, miles: 12 }, 25)).toBe(true);
+    expect(matches([], { ...smith, miles: 40 }, 25)).toBe(false);
+    expect(matches(['dh'], { ...smith, miles: 12 }, 25)).toBe(true);
+    expect(matches(['dh'], { ...allen, miles: 12 }, 25)).toBe(false);
+  });
+  it('ignores distance when none is chosen', () => {
+    expect(matches([], { ...smith, miles: 400 }, 0)).toBe(true);
+    expect(matches([], smith)).toBe(true);
+  });
   it('names every filter for the screen', () => {
     expect(FILTERS.map((f) => f.id)).toEqual(['stocked7', 'stocked14', 'fresh', 'good', 'quiet', 'notes', 'special', 'dh']);
   });
