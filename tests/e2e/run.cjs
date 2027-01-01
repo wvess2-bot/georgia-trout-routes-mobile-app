@@ -168,6 +168,30 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
   await page.reload();
   await page.waitForSelector('.gauge-icon', { timeout: 30000 });
   await page.waitForTimeout(4000);
+  await step('map view switch: conditions, rules, access', async () => {
+    const on = () => page.evaluate(() => document.querySelector('#views button.on')?.textContent);
+    if ((await on()) !== 'Conditions') throw new Error('should open on Conditions, got ' + (await on()));
+    await shot('27-view-conditions');
+    await page.tap('#views button[data-view="access"]');
+    await page.waitForTimeout(600);
+    if ((await on()) !== 'Access') throw new Error('Access not selected');
+    const gaugesShown = await page.evaluate(() => document.querySelectorAll('.leaflet-marker-icon.gauge, .gauge-dot').length);
+    await page.tap('#btn-layers');
+    const key = await page.innerText('#sheet-body');
+    if (!/Access view always shows/.test(key)) throw new Error('no access note in layers');
+    await page.tap('#sheet-close');
+    await shot('28-view-access');
+    await page.tap('#views button[data-view="rules"]');
+    await page.waitForTimeout(400);
+    await shot('29-view-rules');
+    await page.reload();
+    await page.waitForSelector('#views button.on');
+    if ((await on()) !== 'Rules') throw new Error('view not remembered');
+    await page.tap('#views button[data-view="conditions"]');
+    await page.waitForTimeout(1500);
+    console.log('      gauge markers in access view:', gaugesShown);
+  });
+
   await step('stream card shows rain and the forecast', async () => {
     await page.tap('#btn-menu');
     await page.tap('#open-today');

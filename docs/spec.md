@@ -153,3 +153,9 @@ streams and land still work without signal.
 
 - **Where to fish today** (Menu, and the top of the Filter panel) ranks streams within 25, 50 or 100 straight-line miles, or anywhere. It favours stocking in the last 14 days with few weekends since, delayed-harvest water in season (1 Nov to 14 May) and flow near normal; it marks down ungauged streams after an inch or more of rain in three days and leaves out water of 68°F or warmer. Streams with nothing going for them are left out. Rules live in `src/today.js`.
 - **Weather** on stream cards: rain over the last three full days at the nearest USGS rain gauge within 30 km (one request for all of north Georgia, kept for an hour), and the National Weather Service forecast for the spot (next four periods, kept for an hour per area). Rules live in `src/weather.js`.
+
+## Addition: three map views (2027-01-01)
+
+- A Rules / Conditions / Access switch sits under the tools and opens on Conditions; the choice is remembered.
+- **Rules** colours streams by regulation (the original map). **Conditions** colours them by how the stream's gauge reads now (green near normal, amber high or low, red too warm, grey no gauge) over a muted basemap. **Access** draws streams thin, fills public land strongly, always shows forest roads, trails and access points, and hides gauges and stocking.
+- Rules live in `src/views.js`.

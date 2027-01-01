@@ -11,6 +11,7 @@ import { createNotes } from './notes.js';
 import { FILTERS, conditions, matches } from './filters.js';
 import { parseRain, rainNear, forecastUrl, parseForecast } from './weather.js';
 import { rankStreams } from './today.js';
+import { VIEWS, DEFAULT_VIEW, CONDITION_COLORS, streamLook, layerOn } from './views.js';
 
 const USGS = 'https://api.waterdata.usgs.gov';
 const GEORGIA_BBOX = '-85.7,30.3,-80.7,35.1';
@@ -120,8 +121,9 @@ map.createPane('streams').style.zIndex = '420';
 const landRenderer = L.canvas({ pane: 'land' });
 const streamRenderer = L.canvas({ pane: 'streams', tolerance: 12 });
 
-const STREAM_COLORS = { standard: '#0a67c2', special: '#d9480f', 'delayed-harvest': '#8e24aa' };
-const streamWeight = () => (map.getZoom() >= 12 ? 3.5 : map.getZoom() >= 10 ? 2.5 : map.getZoom() >= 9 ? 1.4 : 1);
+/** Which way the map is coloured. @type {import('./views.js').ViewId} */
+let mapView = VIEWS.some((v) => v.id === readJson('ga-trout-mapview', DEFAULT_VIEW)) ? readJson('ga-trout-mapview', DEFAULT_VIEW) : DEFAULT_VIEW;
+const streamWeight = () => (map.getZoom() >= 12 ? 3.5 : map.getZoom() >= 10 ? 2.5 : map.getZoom() >= 9 ? 1.4 : 1) * (mapView === 'access' ? 0.7 : 1);
 
 /** @type {L.GeoJSON|null} */ let streamLayer = null;
 /** @type {L.GeoJSON|null} */ let landLayer = null;
@@ -150,7 +152,7 @@ const routeLayers = new Map();
 /** @param {string} id @param {L.Layer|null} layer */
 function showLayer(id, layer) {
   if (!layer) return;
-  if (/** @type {any} */ (layerPrefs)[id]) layer.addTo(map); else layer.remove();
+  if (layerOn(mapView, id, layerPrefs)) layer.addTo(map); else layer.remove();
 }
 
 // ---------- data ----------
@@ -217,7 +219,11 @@ function updateStatus() {
   }
 }
 
+/** Public land is filled more strongly in the access view and faintly in the conditions view. */
+const landFill = () => (mapView === 'access' ? 0.4 : mapView === 'conditions' ? 0.12 : 0.22);
+
 function paintGauges() {
+  restyleStreams();
   for (const g of gauges) {
     const status = flowStatus(readings.get(g.id)?.flowCfs, normalsToday(g.id));
     const marker = gaugeMarkers.get(g.id);
@@ -240,7 +246,7 @@ function buildGauges() {
 const ACCESS_LETTERS = { ramp: 'R', accessible: 'A', 'wma-parking': 'P', 'forest-site': 'F' };
 function drawAccess() {
   accessGroup.clearLayers();
-  if (!layerPrefs.access || map.getZoom() < 11) return;
+  if (!layerOn(mapView, 'access', layerPrefs) || map.getZoom() < 11) return;
   const b = map.getBounds().pad(0.2);
   for (const f of accessPoints) {
     const [lon, lat] = f.geometry.coordinates;
@@ -274,7 +280,7 @@ async function loadSnapshot() {
     pane: 'land', interactive: false,
     style: (f) => {
       const forest = /forest service/i.test(f?.properties?.MANAGING_A ?? '');
-      return { renderer: landRenderer, color: forest ? '#5d7d2e' : '#2e7d32', weight: 1, fillColor: forest ? '#78962f' : '#2e7d32', fillOpacity: 0.22 };
+      return { renderer: landRenderer, color: forest ? '#5d7d2e' : '#2e7d32', weight: 1, fillColor: forest ? '#78962f' : '#2e7d32', fillOpacity: landFill() };
     },
   });
   showLayer('land', landLayer);
@@ -285,7 +291,7 @@ async function loadSnapshot() {
   streams.features.sort((/** @type {any} */ a, /** @type {any} */ b) => order[/** @type {keyof typeof order} */ (a.properties.kind)] - order[/** @type {keyof typeof order} */ (b.properties.kind)]);
   streamLayer = L.geoJSON(streams, {
     pane: 'streams', bubblingMouseEvents: false,
-    style: (f) => ({ renderer: streamRenderer, color: STREAM_COLORS[/** @type {keyof typeof STREAM_COLORS} */ (f?.properties.kind)], weight: streamWeight(), opacity: 0.95 }),
+    style: (f) => ({ renderer: streamRenderer, color: streamLook('rules', f?.properties.kind, 'unknown').color, weight: streamWeight(), opacity: 0.95 }),
     onEachFeature: (f, layer) => {
       streamLayers.set(f, /** @type {L.Path} */ (layer));
       layer.on('click', (/** @type {any} */ e) => {
@@ -495,7 +501,9 @@ function openSheet(html) {
 function reveal(point) {
   const visible = map.getSize().y - sheet.offsetHeight;
   const y = map.latLngToContainerPoint([point.lat, point.lon]).y;
-  if (visible > 80 && y > visible - 40) map.panBy([0, y - visible / 2], { animate: true });
+  // Keep the spot between the bars at the top and the panel at the bottom.
+  const top = 124;
+  if (visible > top + 80 && (y > visible - 40 || y < top + 20)) map.panBy([0, y - (top + visible) / 2], { animate: true });
 }
 function closeSheet() {
   sheet.hidden = true;
@@ -852,10 +860,14 @@ function showLayers() {
   const content = openSheet(`<h2>Layers</h2>
     <div class="types" id="basemaps">${Object.entries(BASEMAPS).map(([id, b]) => `<button type="button" data-basemap="${id}" class="${layerPrefs.basemap === id ? 'on' : ''}">${b.label}</button>`).join('')}</div>
     ${check('streams', 'Trout streams')}${check('stocked', 'Recently stocked')}${check('roads', 'Forest roads (zoom in to see)')}${check('closedRoads', 'Gated forest roads, closed to vehicles (zoom in to see)')}${check('trails', 'Forest trails (zoom in to see)')}${check('land', 'Public land')}${check('gauges', 'Stream gauges')}${check('access', 'Access points (zoom in to see)')}${check('pins', 'My pins')}
-    <h3>Key</h3>
-    <p><span class="key"></span>Designated trout stream</p>
+    ${mapView === 'access' ? '<p class="small">The Access view always shows public land, forest roads, trails and access points, and hides gauges and stocking.</p>' : ''}
+    <h3>Key: ${VIEWS.find((v) => v.id === mapView)?.label} view</h3>
+    ${mapView === 'conditions' ? `<p><span class="key" style="background:${CONDITION_COLORS.good}"></span>Flow near normal on the stream's gauge</p>
+    <p><span class="key" style="background:${CONDITION_COLORS.low}"></span>Flow above or below normal</p>
+    <p><span class="key" style="background:${CONDITION_COLORS.warm}"></span>Water 68°F or warmer</p>
+    <p><span class="key" style="background:${CONDITION_COLORS.unknown}"></span>No gauge to judge by</p>` : mapView === 'access' ? '<p><span class="key"></span>Trout stream</p>' : `<p><span class="key"></span>Designated trout stream</p>
     <p><span class="key special"></span>Special regulations</p>
-    <p><span class="key dh"></span>Delayed harvest</p>
+    <p><span class="key dh"></span>Delayed harvest</p>`}
     <p><span class="key stocked-week"></span>Stocked in the last 7 days</p>
     <p><span class="key stocked-fortnight"></span>Stocked 8 to 14 days ago</p>
     <p><span class="key road"></span>Forest road, passenger cars</p>
@@ -1057,6 +1069,34 @@ function streamFacts(f) {
 
 /** Stream pieces that pass the chosen filters. @type {Set<any>} */
 let filtered = new Set();
+
+/** Colours every stream for the current map view. */
+function restyleStreams() {
+  for (const [f, layer] of streamLayers) {
+    layer.setStyle({ color: streamLook(mapView, f.properties.kind, mapView === 'conditions' ? conditionsAt(fixedFacts(f).gauge) : 'unknown').color });
+  }
+}
+
+/** Switches the map between the rules, conditions and access views. @param {import('./views.js').ViewId} view */
+function setView(view) {
+  mapView = view;
+  writeJson('ga-trout-mapview', view);
+  for (const b of el('views').querySelectorAll('button')) {
+    b.classList.toggle('on', b.dataset.view === view);
+    b.setAttribute('aria-pressed', String(b.dataset.view === view));
+  }
+  document.body.dataset.view = view;
+  restyleStreams();
+  streamLayer?.setStyle({ weight: streamWeight() });
+  selectedStream?.setStyle({ weight: selectedWeight() + 4 });
+  landLayer?.setStyle({ fillOpacity: landFill(), weight: view === 'access' ? 2 : 1 });
+  applyLayers();
+}
+el('views').innerHTML = VIEWS.map((v) => `<button type="button" data-view="${v.id}">${v.label}</button>`).join('');
+el('views').addEventListener('click', (e) => {
+  const b = /** @type {HTMLElement|null} */ (/** @type {HTMLElement} */ (e.target).closest('button[data-view]'));
+  if (b) setView(/** @type {import('./views.js').ViewId} */ (b.dataset.view));
+});
 
 /** Picks out the streams that pass the chosen filters and fades the rest. */
 function applyFilters() {
@@ -1346,7 +1386,7 @@ restoreCachedReadings();
 restoreCachedStocked();
 restoreCachedRain();
 loadRain();
-loadSnapshot().then(() => { paintGauges(); updateStatus(); applyFilters(); loadReadings().then(() => { if (activeFilters.length) applyFilters(); }); loadStocked(); }).catch(() => flash('Could not load the map data. Check your connection and reopen the app.'));
+loadSnapshot().then(() => { setView(mapView); paintGauges(); updateStatus(); applyFilters(); loadReadings().then(() => { if (activeFilters.length) applyFilters(); }); loadStocked(); }).catch(() => flash('Could not load the map data. Check your connection and reopen the app.'));
 
 window.addEventListener('online', () => { updateStatus(); loadReadings(); loadStocked(); loadRain(); });
 window.addEventListener('offline', updateStatus);
