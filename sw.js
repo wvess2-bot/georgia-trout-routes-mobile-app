@@ -1,5 +1,5 @@
 // Service worker: keeps the app, its data snapshot and saved map areas available without signal.
-const APP_CACHE = 'ga-trout-app-v16';
+const APP_CACHE = 'ga-trout-app-v17';
 const TILE_HOSTS = ['basemap.nationalmap.gov'];
 const SHELL = [
   './', 'index.html', 'app.css', 'manifest.webmanifest',

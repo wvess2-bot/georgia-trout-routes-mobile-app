@@ -191,3 +191,16 @@ export function streamGauge(point, stream, gauges, maxKm = 25) {
   const { order, ...result } = best;
   return result;
 }
+
+/**
+ * True when a gauge has posted nothing in the `days` before readings were last fetched.
+ * Measured from the fetch, not from now, so saved readings do not all go silent while offline.
+ * @param {GaugeReading|undefined} reading
+ * @param {number|null} fetchedAt  when readings were last fetched, ms; null if never
+ * @param {number} [days]
+ */
+export function gaugeSilent(reading, fetchedAt, days = 14) {
+  if (fetchedAt === null) return false;
+  if (!reading?.time) return true;
+  return Date.parse(reading.time) < fetchedAt - days * 86_400_000;
+}

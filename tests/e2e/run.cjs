@@ -35,6 +35,18 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
   await page.waitForSelector('.gauge-icon', { timeout: 30000 });
   await page.waitForTimeout(5000);
   const vp = page.viewportSize();
+  await step('silent gauges are left off the map', async () => {
+    const n = await page.evaluate(async () => {
+      const g = await (await fetch('data/gauges.json')).json();
+      const list = Array.isArray(g) ? g : (g.gauges ?? g.features);
+      const saved = JSON.parse(localStorage.getItem('ga-trout-readings'));
+      const cut = saved.t - 14 * 86400000;
+      const live = new Set(saved.r.filter((r) => r[6] && Date.parse(r[6]) >= cut).map((r) => r[0]));
+      return { inSnapshot: list.length, expected: list.filter((x) => live.has(x.id ?? x.properties?.id)).length, drawn: document.querySelectorAll('.gauge-icon').length };
+    });
+    console.log('      gauges:', JSON.stringify(n));
+    if (n.drawn !== n.expected || !(n.drawn > 50) || n.drawn >= n.inSnapshot) throw new Error('gauge dots drawn do not match gauges reporting in the last 14 days');
+  });
   await step('tap stream shows details', async () => {
     await page.touchscreen.tap(vp.width / 2, vp.height / 2);
     await page.waitForSelector('#sheet:not([hidden]) h2', { timeout: 5000 });

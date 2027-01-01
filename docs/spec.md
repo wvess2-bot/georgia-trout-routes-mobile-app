@@ -177,3 +177,7 @@ streams and land still work without signal.
 - The map zooms to fit the pinned streams whenever a filter changes and when the list is closed.
 - A bar at the bottom of the map gives the count, opens the numbered list (up to 60 rows, nearest first) and clears the filter.
 - Gauge dots are hidden below zoom 11 while a filter is on, so they do not bury the pins.
+
+## Addition: silent gauges (2027-01-01)
+
+- A gauge whose newest reading is more than 14 days older than the last fetch (or that returned no reading) is left off the map; it returns when it posts again. Before any readings have been fetched, every gauge shows.

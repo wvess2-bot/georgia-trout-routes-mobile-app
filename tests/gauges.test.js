@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { parseLatest, parseNormals, parseTrend, flowStatus, nearestGauge, basinOfHuc, streamGauge, trendPoints } from '../src/gauges.js';
+import { parseLatest, parseNormals, parseTrend, flowStatus, nearestGauge, basinOfHuc, streamGauge, trendPoints, gaugeSilent } from '../src/gauges.js';
 
 /** @param {string} name */
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
@@ -150,5 +150,22 @@ describe('days on the flow chart', () => {
   });
   it('leaves out the latest reading when there is none', () => {
     expect(trendPoints(week.slice(0, 3), null).map((p) => p.date)).toEqual(['2026-12-22', '2026-12-23', '2026-12-24']);
+  });
+});
+
+describe('gauges that have stopped reporting', () => {
+  const checked = Date.parse('2027-01-01T20:00:00Z');
+  const reading = (/** @type {string|null} */ time) => ({ id: 'USGS-1', lat: 34, lon: -84, flowCfs: 100, heightFt: 1, waterTempF: null, time });
+  it('is silent when the newest reading is more than 14 days older than the check', () => {
+    expect(gaugeSilent(reading('2026-12-18T19:59:00Z'), checked)).toBe(true);
+    expect(gaugeSilent(reading('2026-12-18T20:01:00Z'), checked)).toBe(false);
+    expect(gaugeSilent(reading('2027-01-01T19:30:00Z'), checked)).toBe(false);
+  });
+  it('is silent when USGS returned nothing for it, or a reading with no time', () => {
+    expect(gaugeSilent(undefined, checked)).toBe(true);
+    expect(gaugeSilent(reading(null), checked)).toBe(true);
+  });
+  it('is never silent before readings have been fetched', () => {
+    expect(gaugeSilent(undefined, null)).toBe(false);
   });
 });

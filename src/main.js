@@ -1,6 +1,6 @@
 // Map shell: Leaflet wiring and panels. Logic lives in the other modules.
 import { streamDetails } from './streams.js';
-import { parseLatest, parseNormals, parseTrend, flowStatus, streamGauge, basinOfHuc, trendPoints } from './gauges.js';
+import { parseLatest, parseNormals, parseTrend, flowStatus, streamGauge, basinOfHuc, trendPoints, gaugeSilent } from './gauges.js';
 import { createLandIndex } from './land.js';
 import { createPinStore, PIN_TYPES } from './pins.js';
 import { planArea, createAreaStore } from './offline.js';
@@ -274,7 +274,11 @@ function paintGauges() {
   for (const g of gauges) {
     const status = flowStatus(readings.get(g.id)?.flowCfs, normalsToday(g.id));
     const marker = gaugeMarkers.get(g.id);
-    marker?.setIcon(L.divIcon({ html: `<div class="gauge-icon ${status}"></div>`, ...HIT }));
+    if (!marker) continue;
+    // A gauge with nothing posted in two weeks stays off the map until it reports again.
+    if (gaugeSilent(readings.get(g.id), readingsAt)) { gaugeGroup.removeLayer(marker); continue; }
+    if (!gaugeGroup.hasLayer(marker)) gaugeGroup.addLayer(marker);
+    marker.setIcon(L.divIcon({ html: `<div class="gauge-icon ${status}"></div>`, ...HIT }));
   }
 }
 
