@@ -159,3 +159,8 @@ streams and land still work without signal.
 - A Rules / Conditions / Access switch sits under the tools and opens on Conditions; the choice is remembered.
 - **Rules** colours streams by regulation (the original map). **Conditions** colours them by how the stream's gauge reads now (green near normal, amber high or low, red too warm, grey no gauge) over a muted basemap. **Access** draws streams thin, fills public land strongly, always shows forest roads, trails and access points, and hides gauges and stocking.
 - Rules live in `src/views.js`.
+
+## Addition: double tap and chart taps (2027-01-01)
+
+- A double tap on the map zooms in one level on the spot tapped and puts away any card the first tap opened. The app handles this itself; the map library's double-click zoom stays for a mouse.
+- On a gauge card, tapping a day on the 7-day chart shows that day's average flow (or the latest reading for "now").

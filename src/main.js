@@ -1,6 +1,6 @@
 // Map shell: Leaflet wiring and panels. Logic lives in the other modules.
 import { streamDetails } from './streams.js';
-import { parseLatest, parseNormals, parseTrend, flowStatus, streamGauge, basinOfHuc } from './gauges.js';
+import { parseLatest, parseNormals, parseTrend, flowStatus, streamGauge, basinOfHuc, trendPoints } from './gauges.js';
 import { createLandIndex } from './land.js';
 import { createPinStore, PIN_TYPES } from './pins.js';
 import { planArea, createAreaStore } from './offline.js';
@@ -98,6 +98,49 @@ const map = L.map('map', {
   maxBounds: [[29.0, -87.5], [36.3, -79.0]], zoomControl: false, attributionControl: true,
 });
 map.attributionControl.setPrefix(false);
+
+// Double tap zooms in on the spot tapped. Done here because the map library's own
+// double-tap is unreliable on phones; its double-click zoom is kept for a mouse.
+{
+  const box = map.getContainer();
+  const sheetEl = () => document.getElementById('sheet');
+  /** @type {{t: number, x: number, y: number, at: L.LatLng, sheetWasClosed: boolean}|null} */ let firstTap = null;
+  /** @type {{x: number, y: number, onMap: boolean, sheetWasClosed: boolean}|null} */ let down = null;
+  let ignoreClicksUntil = 0;
+  let lastDoubleTap = 0;
+  document.addEventListener('touchstart', (e) => {
+    const target = /** @type {Node} */ (e.target);
+    down = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, onMap: box.contains(target), sheetWasClosed: sheetEl()?.hidden !== false } : null;
+    if (e.touches.length > 1) firstTap = null;
+  }, { passive: true });
+  document.addEventListener('touchend', (e) => {
+    const up = e.changedTouches[0];
+    if (!down || e.touches.length || !up || Math.hypot(up.clientX - down.x, up.clientY - down.y) > 12) { down = null; firstTap = null; return; }
+    const now = Date.now();
+    // The first tap may have opened a card under the finger, so the second tap can land on that card.
+    const onNewCard = !!firstTap?.sheetWasClosed && !!sheetEl()?.contains(/** @type {Node} */ (e.target));
+    if (firstTap && (down.onMap || onNewCard) && now - firstTap.t < 350 && Math.hypot(up.clientX - firstTap.x, up.clientY - firstTap.y) < 40) {
+      ignoreClicksUntil = now + 500;
+      lastDoubleTap = now;
+      // A double tap means zoom, so put away any card the first tap opened.
+      if (firstTap.sheetWasClosed) closeSheet();
+      map.setZoomAround(firstTap.at, Math.min(map.getMaxZoom(), map.getZoom() + 1));
+      firstTap = null;
+    } else if (down.onMap) {
+      const rect = box.getBoundingClientRect();
+      firstTap = { t: now, x: up.clientX, y: up.clientY, at: map.containerPointToLatLng([up.clientX - rect.left, up.clientY - rect.top]), sheetWasClosed: down.sheetWasClosed };
+    } else {
+      firstTap = null;
+    }
+    down = null;
+  }, { passive: true });
+  // The second tap's own click must not open a card or press a button, and must not zoom a second time.
+  for (const type of ['click', 'dblclick']) {
+    document.addEventListener(type, (e) => {
+      if (Date.now() < ignoreClicksUntil || (type === 'dblclick' && Date.now() - lastDoubleTap < 1000)) { e.stopPropagation(); e.preventDefault(); }
+    }, true);
+  }
+}
 L.control.scale({ imperial: true, metric: false, position: 'bottomleft' }).addTo(map);
 map.on('moveend', () => {
   const c = map.getCenter();
@@ -601,10 +644,9 @@ function showLand(unit) {
  * @param {import('./gauges.js').Normals|undefined} normals
  */
 function trendSvg(trend, current, normals) {
-  const points = trend.slice(-7).map((t) => ({ label: t.date.slice(5), v: t.flowCfs }));
-  if (current !== null) points.push({ label: 'now', v: current });
+  const points = trendPoints(trend, current).map((p) => ({ label: p.date ? p.date.slice(5) : 'now', v: p.flowCfs, date: p.date }));
   if (points.length < 2) return '<p class="small">No trend available.</p>';
-  const W = 320, H = 90, padX = 6, top = 8, bottom = 18;
+  const W = 320, H = 110, padX = 14, top = 10, bottom = 20;
   const values = points.map((p) => p.v);
   const lo = Math.min(...values, normals ? normals[0] : Infinity);
   const hi = Math.max(...values, normals ? normals[2] : -Infinity);
@@ -613,15 +655,40 @@ function trendSvg(trend, current, normals) {
   const y = (v) => top + (H - top - bottom) * (1 - (v - lo) / span);
   /** @param {number} i */
   const x = (i) => padX + ((W - 2 * padX) * i) / (points.length - 1);
+  const step = (W - 2 * padX) / (points.length - 1);
   const line = points.map((p, i) => `${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ');
   const band = normals ? `<rect x="${padX}" y="${y(normals[2]).toFixed(1)}" width="${W - 2 * padX}" height="${Math.max(1, y(normals[0]) - y(normals[2])).toFixed(1)}" fill="#2e8b57" opacity=".18"/>` : '';
   const last = points.length - 1;
-  return `<svg class="trend" viewBox="0 0 ${W} ${H}" role="img" aria-label="Flow over the last week">${band}
+  /** @param {string|null} date */
+  const dayName = (date) => (date ? new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : 'Latest reading');
+  return `<svg class="trend" viewBox="0 0 ${W} ${H}" role="group" aria-label="Flow over the last week. Tap a day to see its flow.">${band}
+    <line id="trend-mark" x1="0" x2="0" y1="${top - 4}" y2="${H - bottom}" stroke="#1b2420" stroke-width="1" stroke-dasharray="3 3" visibility="hidden"/>
     <polyline points="${line}" fill="none" stroke="#0b6e8a" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
-    <circle cx="${x(last).toFixed(1)}" cy="${y(points[last].v).toFixed(1)}" r="4" fill="#0b6e8a"/>
+    ${points.map((p, i) => `<circle class="trend-dot" cx="${x(i).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="${i === last ? 4 : 3}" fill="#0b6e8a"/>`).join('')}
     <text x="${padX}" y="${H - 4}" font-size="11" fill="#5d6a63">${esc(points[0].label)}</text>
-    <text x="${W - padX}" y="${H - 4}" font-size="11" fill="#5d6a63" text-anchor="end">${esc(points[last].label)}</text></svg>
+    <text x="${W - padX}" y="${H - 4}" font-size="11" fill="#5d6a63" text-anchor="end">${esc(points[last].label)}</text>
+    ${points.map((p, i) => `<rect class="trend-day" x="${(x(i) - step / 2).toFixed(1)}" y="0" width="${step.toFixed(1)}" height="${H}" fill="transparent" tabindex="0" role="button" aria-label="${esc(dayName(p.date))}: ${fmtFlow(p.v)} cfs" data-x="${x(i).toFixed(1)}" data-read="${esc(dayName(p.date))}: ${fmtFlow(p.v)} cfs${p.date ? ', daily average' : ''}"/>`).join('')}</svg>
+    <p id="trend-read" class="trend-read" aria-live="polite">Tap a day on the chart to see its flow.</p>
     <p class="small">Daily average flow, low ${fmtFlow(Math.min(...values))} to high ${fmtFlow(Math.max(...values))} cfs.${normals ? ' Green band is the normal range for today.' : ''}</p>`;
+}
+
+/** Lets a tap on the flow chart show that day's flow. */
+function wireTrend() {
+  const chart = document.querySelector('#sheet-body svg.trend');
+  if (!chart) return;
+  /** @param {Event} e */
+  const pick = (e) => {
+    const day = /** @type {SVGElement|null} */ (/** @type {Element} */ (e.target).closest('.trend-day'));
+    if (!day) return;
+    const mark = /** @type {SVGElement} */ (chart.querySelector('#trend-mark'));
+    mark.setAttribute('x1', day.dataset.x ?? '0');
+    mark.setAttribute('x2', day.dataset.x ?? '0');
+    mark.setAttribute('visibility', 'visible');
+    const read = el('trend-read');
+    read.innerHTML = `<b>${esc(day.dataset.read)}</b>`;
+  };
+  chart.addEventListener('click', pick);
+  chart.addEventListener('keydown', (e) => { if (/** @type {KeyboardEvent} */ (e).key === 'Enter' || /** @type {KeyboardEvent} */ (e).key === ' ') { e.preventDefault(); pick(e); } });
 }
 
 /** @param {{id: string, name: string, lat: number, lon: number, huc?: string}} g */
@@ -655,6 +722,7 @@ async function showGauge(g) {
   paintGauges();
   if (sheetToken !== mine) return; // another panel was opened meanwhile
   render(trend ? trendSvg(trend, readings.get(g.id)?.flowCfs ?? null, normalsToday(g.id)) : '<p class="small">Trend needs a connection.</p>');
+  wireTrend();
 }
 
 /** @param {Record<string, any>} p @param {{lat: number, lon: number}} point */

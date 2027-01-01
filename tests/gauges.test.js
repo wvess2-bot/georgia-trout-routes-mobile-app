@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { parseLatest, parseNormals, parseTrend, flowStatus, nearestGauge, basinOfHuc, streamGauge } from '../src/gauges.js';
+import { parseLatest, parseNormals, parseTrend, flowStatus, nearestGauge, basinOfHuc, streamGauge, trendPoints } from '../src/gauges.js';
 
 /** @param {string} name */
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
@@ -136,5 +136,19 @@ describe('the gauge for a stream', () => {
   });
   it('returns nothing when no gauge is within range', () => {
     expect(streamGauge({ lat: 33.0, lon: -84 }, { name: 'X', basin: 'Coosa' }, around)).toBeNull();
+  });
+});
+
+describe('days on the flow chart', () => {
+  const week = ['22', '23', '24', '25', '26', '27', '28', '29'].map((d, i) => ({ date: `2026-12-${d}`, flowCfs: 100 + i }));
+  it('gives the last seven days oldest first, then the latest reading', () => {
+    const points = trendPoints(week, 250);
+    expect(points).toHaveLength(8);
+    expect(points[0]).toEqual({ date: '2026-12-23', flowCfs: 101 });
+    expect(points[6]).toEqual({ date: '2026-12-29', flowCfs: 107 });
+    expect(points[7]).toEqual({ date: null, flowCfs: 250 });
+  });
+  it('leaves out the latest reading when there is none', () => {
+    expect(trendPoints(week.slice(0, 3), null).map((p) => p.date)).toEqual(['2026-12-22', '2026-12-23', '2026-12-24']);
   });
 });

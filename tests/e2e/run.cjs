@@ -192,6 +192,39 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
     console.log('      gauge markers in access view:', gaugesShown);
   });
 
+  await step('double tap zooms in; tapping the flow chart shows a day', async () => {
+    const zoom = () => page.evaluate(() => JSON.parse(localStorage.getItem('ga-trout-view')).zoom);
+    const doubleTap = async (x, y) => { await page.touchscreen.tap(x, y); await page.waitForTimeout(120); await page.touchscreen.tap(x, y); await page.waitForTimeout(900); };
+    const before = await zoom();
+    // Zoom beside the gauge so it stays on screen for the next part.
+    const g0 = await page.locator('.leaflet-marker-icon[title="CHATTAHOOCHEE RIVER AT HELEN, GA"]').boundingBox();
+    await doubleTap(g0.x + g0.width / 2 + 50, g0.y + g0.height / 2 - 70);
+    if ((await zoom()) !== before + 1) throw new Error(`empty map: zoom ${before} -> ${await zoom()}`);
+    // On a gauge: zooms, and leaves no card open.
+    const box = await page.locator('.leaflet-marker-icon[title="CHATTAHOOCHEE RIVER AT HELEN, GA"]').boundingBox();
+    const mid = await zoom();
+    const vp = page.viewportSize();
+    if (box.y < 130 || box.y + box.height > vp.height || box.x < 0 || box.x + box.width > vp.width) throw new Error('test setup: gauge is off screen at ' + JSON.stringify(box));
+    await doubleTap(box.x + box.width / 2, box.y + box.height / 2);
+    if ((await zoom()) !== mid + 1) throw new Error(`on a gauge: zoom ${mid} -> ${await zoom()}`);
+    if (await page.evaluate(() => !document.getElementById('sheet').hidden)) throw new Error('a card was left open after a double tap');
+    // A single tap still opens the gauge, and its chart answers taps.
+    const again = await page.locator('.leaflet-marker-icon[title="CHATTAHOOCHEE RIVER AT HELEN, GA"]').boundingBox();
+    await page.touchscreen.tap(again.x + again.width / 2, again.y + again.height / 2);
+    await page.waitForSelector('#sheet-body svg.trend .trend-day', { timeout: 20000 });
+    await page.evaluate(() => document.querySelector('#sheet-body svg.trend').scrollIntoView({ block: 'center' }));
+    await page.waitForTimeout(300);
+    const day = await page.locator('#sheet-body .trend-day').nth(2).boundingBox();
+    await page.touchscreen.tap(day.x + day.width / 2, day.y + day.height / 2);
+    await page.waitForTimeout(300);
+    const read = await page.innerText('#trend-read');
+    console.log('      chart says:', JSON.stringify(read));
+    if (!/\d.* cfs, daily average/.test(read)) throw new Error('no flow shown for the tapped day: ' + read);
+    await shot('30-chart-day');
+    await page.tap('#sheet-close');
+    await page.tap('#btn-menu'); await page.tap('#sheet-close');
+  });
+
   await step('stream card shows rain and the forecast', async () => {
     await page.tap('#btn-menu');
     await page.tap('#open-today');

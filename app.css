@@ -116,3 +116,8 @@ progress { width: 100%; height: 12px; }
 #views button { flex: 1; min-height: 40px; border: 0; border-radius: 10px; background: transparent; font: inherit; font-weight: 500; color: var(--ink); }
 #views button.on { background: var(--forest); color: #fff; font-weight: 700; }
 body[data-view="conditions"] .leaflet-tile-pane { filter: grayscale(.75) brightness(1.06); opacity: .8; }
+
+.trend { height: 110px; touch-action: manipulation; }
+.trend-day { cursor: pointer; outline: none; }
+.trend-day:focus-visible { stroke: var(--forest); stroke-width: 1.5; }
+.trend-read { margin: 6px 0; min-height: 1.4em; }

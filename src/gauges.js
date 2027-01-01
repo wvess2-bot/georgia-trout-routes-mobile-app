@@ -100,6 +100,19 @@ export function parseTrend(collection) {
 }
 
 /**
+ * The points drawn on a gauge's flow chart: the last seven daily averages, then the latest reading.
+ * @param {{date: string, flowCfs: number}[]} trend  oldest first
+ * @param {number|null} current  the latest reading, if any
+ * @returns {{date: string|null, flowCfs: number}[]}  date is null for the latest reading
+ */
+export function trendPoints(trend, current) {
+  /** @type {{date: string|null, flowCfs: number}[]} */
+  const points = trend.slice(-7).map((t) => ({ date: t.date, flowCfs: t.flowCfs }));
+  if (current !== null) points.push({ date: null, flowCfs: current });
+  return points;
+}
+
+/**
  * Great-circle distance in km.
  * @param {{lat: number, lon: number}} a
  * @param {{lat: number, lon: number}} b
