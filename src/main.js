@@ -269,7 +269,16 @@ function updateStatus() {
 /** Public land is filled more strongly in the access view and faintly in the conditions view. */
 const landFill = () => (mapView === 'access' ? 0.4 : mapView === 'conditions' ? 0.12 : 0.22);
 
+/** The gauges that are reporting; streams and search use only these. @type {typeof gauges} */
+let liveGauges = [];
+/** Goes up whenever the set of reporting gauges changes, so each stream picks its gauge again. */
+let liveVersion = 0;
+let liveKey = '';
+
 function paintGauges() {
+  liveGauges = gauges.filter((g) => !gaugeSilent(readings.get(g.id), readingsAt));
+  const key = liveGauges.map((g) => g.id).join();
+  if (key !== liveKey) { liveKey = key; liveVersion++; }
   restyleStreams();
   for (const g of gauges) {
     const status = flowStatus(readings.get(g.id)?.flowCfs, normalsToday(g.id));
@@ -601,7 +610,7 @@ function gaugeRelationText(near, stream) {
 /** @param {Record<string, any>} props @param {{lat: number, lon: number}} point */
 function showStream(props, point) {
   const d = streamDetails(props);
-  const near = streamGauge(point, { name: d.name ?? '', basin: d.basin ?? '' }, gauges);
+  const near = streamGauge(point, { name: d.name ?? '', basin: d.basin ?? '' }, liveGauges);
   const badges = [
     '<span class="badge">Designated trout stream</span>',
     d.delayedHarvest ? '<span class="badge dh">Delayed harvest</span>' : '',
@@ -1117,7 +1126,7 @@ const filtersOn = () => activeFilters.length > 0 || filterMiles > 0;
 /** The matching streams, nearest first; the numbered ones have a pin. @type {{piece: {name: string, basin: string, mid: {lat: number, lon: number}, f: any}, miles: number, number: number|null}[]} */
 let matchList = [];
 const matchGroup = L.layerGroup().addTo(map);
-/** What does not change about a stream piece: where it is and which gauge speaks for it. @type {Map<any, {mid: {lat: number, lon: number}, samples: {lat: number, lon: number}[], gauge: {gauge: {id: string}, relation: string}|null}>} */
+/** What does not change about a stream piece: where it is and which gauge speaks for it. @type {Map<any, {mid: {lat: number, lon: number}, samples: {lat: number, lon: number}[], gauge: {gauge: {id: string}, relation: string}|null, version: number}>} */
 const streamFixed = new Map();
 const CONDITION_WORDS = { good: 'Good conditions now', low: 'Flow below normal', high: 'Flow above normal', warm: 'Water too warm for trout', unknown: '' };
 
@@ -1128,8 +1137,14 @@ function fixedFacts(f) {
     const line = f.geometry.type === 'MultiLineString' ? f.geometry.coordinates.flat() : f.geometry.coordinates;
     const at = (/** @type {number} */ t) => { const [lon, lat] = line[Math.min(line.length - 1, Math.floor(t * line.length))]; return { lat, lon }; };
     const mid = at(0.5);
-    fixed = { mid, samples: [at(0), at(0.25), mid, at(0.75), at(1)], gauge: streamGauge(mid, { name: f.properties.Name ?? '', basin: f.properties.Basin ?? '' }, gauges) };
-    streamFixed.set(f, fixed);
+    const made = { mid, samples: [at(0), at(0.25), mid, at(0.75), at(1)], gauge: null, version: -1 };
+    streamFixed.set(f, made);
+    fixed = made;
+  }
+  // A stream's gauge is the nearest one that is reporting, so it is picked again when that set changes.
+  if (fixed.version !== liveVersion) {
+    fixed.gauge = streamGauge(fixed.mid, { name: f.properties.Name ?? '', basin: f.properties.Basin ?? '' }, liveGauges);
+    fixed.version = liveVersion;
   }
   return fixed;
 }
@@ -1457,7 +1472,7 @@ function runSearch() {
   if (q.length < 2) { searchResults = []; box.innerHTML = '<p class="small">Type a river, creek, WMA, park, boat ramp, forest road, trail or gauge name.</p>'; return; }
   // Nearest first: from your position if it is known, otherwise from the middle of the map.
   const here = meMarker ? meMarker.getLatLng() : map.getCenter();
-  searchResults = search(q, { lat: here.lat, lon: here.lng });
+  searchResults = search(q, { lat: here.lat, lon: here.lng }).filter((r) => r.kind !== 'gauge' || !gaugeSilent(readings.get(r.ref.id), readingsAt));
   if (!searchResults.length) { box.innerHTML = `<p class="small">Nothing found for “${esc(q)}”. Search looks at names only: trout streams, public land, access points, forest roads and trails, gauges and your pins.</p>`; return; }
   let html = '', kind = '';
   searchResults.forEach((r, i) => {

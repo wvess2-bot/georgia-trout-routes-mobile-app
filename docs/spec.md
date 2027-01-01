@@ -180,4 +180,4 @@ streams and land still work without signal.
 
 ## Addition: silent gauges (2027-01-01)
 
-- A gauge whose newest reading is more than 14 days older than the last fetch (or that returned no reading) is left off the map; it returns when it posts again. Before any readings have been fetched, every gauge shows.
+- A gauge whose newest reading is more than 14 days older than the last fetch (or that returned no reading) is left off the map; it returns when it posts again. Before any readings have been fetched, every gauge shows. Silent gauges are also left out of search, and a stream's card and conditions use the nearest gauge that is reporting.

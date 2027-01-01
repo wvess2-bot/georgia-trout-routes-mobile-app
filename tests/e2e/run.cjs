@@ -47,6 +47,23 @@ const out = require('path').join(__dirname, 'screenshots'); fs.mkdirSync(out, { 
     console.log('      gauges:', JSON.stringify(n));
     if (n.drawn !== n.expected || !(n.drawn > 50) || n.drawn >= n.inSnapshot) throw new Error('gauge dots drawn do not match gauges reporting in the last 14 days');
   });
+  await step('silent gauges are left out of search', async () => {
+    const silent = await page.evaluate(async () => {
+      const list = await (await fetch('data/gauges.json')).json();
+      const saved = JSON.parse(localStorage.getItem('ga-trout-readings'));
+      const cut = saved.t - 14 * 86400000;
+      const live = new Set(saved.r.filter((r) => r[6] && Date.parse(r[6]) >= cut).map((r) => r[0]));
+      const names = new Set(list.filter((g) => live.has(g.id)).map((g) => g.name));
+      return list.find((g) => !live.has(g.id) && !names.has(g.name) && g.lat > 33.5 && g.lat < 35)?.name;
+    });
+    await page.tap('#btn-search');
+    await page.fill('#search-input', silent);
+    await page.waitForTimeout(700);
+    const found = await page.locator('button[data-result]').allInnerTexts();
+    console.log('      searched silent gauge', JSON.stringify(silent), '->', found.length, 'results');
+    if (found.some((t) => t.toUpperCase().includes(silent.toUpperCase()) && /USGS stream gauge/.test(t))) throw new Error('silent gauge found by search');
+    await page.tap('#search-close');
+  });
   await step('tap stream shows details', async () => {
     await page.touchscreen.tap(vp.width / 2, vp.height / 2);
     await page.waitForSelector('#sheet:not([hidden]) h2', { timeout: 5000 });
