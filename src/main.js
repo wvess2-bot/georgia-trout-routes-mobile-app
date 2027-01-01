@@ -8,7 +8,7 @@ import { parseStocked, stockedNear } from './stocking.js';
 import { createSearch } from './search.js';
 import { routeDetails } from './routes.js';
 import { createNotes } from './notes.js';
-import { FILTERS, conditions, matches } from './filters.js';
+import { FILTERS, conditions, matches, listMatches } from './filters.js';
 import { parseRain, rainNear, forecastUrl, parseForecast } from './weather.js';
 import { rankStreams } from './today.js';
 import { BASEMAPS } from './basemaps.js';
@@ -165,7 +165,8 @@ const streamRenderer = L.canvas({ pane: 'streams', tolerance: 12 });
 
 /** Which way the map is coloured. @type {import('./views.js').ViewId} */
 let mapView = VIEWS.some((v) => v.id === readJson('ga-trout-mapview', DEFAULT_VIEW)) ? readJson('ga-trout-mapview', DEFAULT_VIEW) : DEFAULT_VIEW;
-const streamWeight = () => (map.getZoom() >= 12 ? 3.5 : map.getZoom() >= 10 ? 2.5 : map.getZoom() >= 9 ? 1.4 : 1) * (mapView === 'access' ? 0.7 : 1);
+// Filtered streams are few, so they are drawn heavier to stand out.
+const streamWeight = () => (filtersOn() ? (map.getZoom() >= 12 ? 5.5 : 4.5) : (map.getZoom() >= 12 ? 3.5 : map.getZoom() >= 10 ? 2.5 : map.getZoom() >= 9 ? 1.4 : 1) * (mapView === 'access' ? 0.7 : 1));
 
 /** @type {L.GeoJSON|null} */ let streamLayer = null;
 /** @type {L.GeoJSON|null} */ let landLayer = null;
@@ -191,10 +192,14 @@ const ROUTE_WEIGHT = { road: 3, closed: 2.6, trail: 2.2 };
 /** Finds the map line for a road or trail piece from the snapshot. @type {Map<any, L.Path>} */
 const routeLayers = new Map();
 
+/** True while a stream filter is on. */
+let filtering = false;
 /** @param {string} id @param {L.Layer|null} layer */
 function showLayer(id, layer) {
   if (!layer) return;
-  if (layerOn(mapView, id, layerPrefs)) layer.addTo(map); else layer.remove();
+  // Zoomed out with a filter on, gauge dots would bury the numbered pins, so they wait until you zoom in.
+  const crowded = id === 'gauges' && filtering && map.getZoom() < 11;
+  if (layerOn(mapView, id, layerPrefs) && !crowded) layer.addTo(map); else layer.remove();
 }
 
 // ---------- data ----------
@@ -304,6 +309,7 @@ map.on('zoomend', () => {
   streamLayer?.setStyle({ weight: streamWeight() });
   selectedStream?.setStyle({ weight: selectedWeight() + 4 });
   showRoutes();
+  showLayer('gauges', gaugeGroup);
   stockedGroup.eachLayer((l) => /** @type {L.Path} */ (l).setStyle({ weight: streamWeight() + 8 }));
 });
 
@@ -535,6 +541,7 @@ function openSheet(html) {
   content.innerHTML = html;
   sheetBody.replaceChildren(content);
   sheetToken++;
+  sheet.classList.remove('short');
   sheet.hidden = false;
   sheet.scrollTop = 0;
   return content;
@@ -548,10 +555,13 @@ function reveal(point) {
   if (visible > top + 80 && (y > visible - 40 || y < top + 20)) map.panBy([0, y - (top + visible) / 2], { animate: true });
 }
 function closeSheet() {
+  const wasMatchList = sheet.classList.contains('short');
   sheet.hidden = true;
   sheetToken++;
   sheetBody.innerHTML = '';
   selectStream(null);
+  // With the list put away, use the whole screen for the pins.
+  if (wasMatchList) { sheet.classList.remove('short'); fitMatches(); }
 }
 el('sheet-close').addEventListener('click', closeSheet);
 
@@ -1100,6 +1110,9 @@ let filterMiles = [25, 50, 100].includes(readJson('ga-trout-filter-miles', 0)) ?
 /** Where that distance is measured from, fixed when the filter is set. @type {{lat: number, lon: number}|null} */
 let filterFrom = readJson('ga-trout-filter-from', null);
 const filtersOn = () => activeFilters.length > 0 || filterMiles > 0;
+/** The matching streams, nearest first; the numbered ones have a pin. @type {{piece: {name: string, basin: string, mid: {lat: number, lon: number}, f: any}, miles: number, number: number|null}[]} */
+let matchList = [];
+const matchGroup = L.layerGroup().addTo(map);
 /** What does not change about a stream piece: where it is and which gauge speaks for it. @type {Map<any, {mid: {lat: number, lon: number}, samples: {lat: number, lon: number}[], gauge: {gauge: {id: string}, relation: string}|null}>} */
 const streamFixed = new Map();
 const CONDITION_WORDS = { good: 'Good conditions now', low: 'Flow below normal', high: 'Flow above normal', warm: 'Water too warm for trout', unknown: '' };
@@ -1173,42 +1186,90 @@ el('views').addEventListener('click', (e) => {
 
 /** Picks out the streams that pass the chosen filters and fades the rest. */
 function applyFilters() {
-  el('btn-filter').classList.toggle('on', filtersOn());
+  const on = filtersOn();
+  filtering = on;
+  showLayer('gauges', gaugeGroup);
+  el('btn-filter').classList.toggle('on', on);
   filtered = new Set();
   for (const [f, layer] of streamLayers) {
-    const pass = !filtersOn() || matches(activeFilters, { ...streamFacts(f), miles: filterMiles && filterFrom ? distanceMiles(filterFrom, fixedFacts(f).mid) : 0 }, filterMiles);
-    if (pass && filtersOn()) filtered.add(f);
-    layer.setStyle({ opacity: pass ? 0.95 : 0.13 });
+    const pass = !on || matches(activeFilters, { ...streamFacts(f), miles: filterMiles && filterFrom ? distanceMiles(filterFrom, fixedFacts(f).mid) : 0 }, filterMiles);
+    if (pass && on) filtered.add(f);
+    // Streams that do not match leave the map, so the ones that do are easy to find.
+    if (pass && !streamLayer?.hasLayer(layer)) streamLayer?.addLayer(layer);
+    if (!pass) streamLayer?.removeLayer(layer);
   }
+  streamLayer?.setStyle({ weight: streamWeight() });
+  const at = meMarker ? meMarker.getLatLng() : map.getCenter();
+  const from = filterMiles && filterFrom ? filterFrom : { lat: at.lat, lon: at.lng };
+  matchList = on ? listMatches([...filtered].map((f) => ({ name: f.properties.Name, basin: f.properties.Basin, mid: fixedFacts(f).mid, f })), from) : [];
+  matchGroup.clearLayers();
+  for (const m of matchList) {
+    if (m.number === null) break;
+    const pin = L.marker([m.piece.mid.lat, m.piece.mid.lon], {
+      icon: L.divIcon({ className: 'match-pin', html: `<span><b>${m.number}</b></span>`, iconSize: [32, 40], iconAnchor: [16, 40] }),
+      title: m.piece.name, alt: `${m.number}: ${m.piece.name}`, zIndexOffset: 600, bubblingMouseEvents: false,
+    });
+    pin.on('click', () => jumpToStream(m.piece.f));
+    matchGroup.addLayer(pin);
+  }
+  el('match-bar').hidden = !on;
+  el('match-list').textContent = `${matchList.length} ${matchList.length === 1 ? 'stream matches' : 'streams match'} · List`;
 }
 
+/** Zooms the map to take in every pinned match, clear of the bars and any open panel. */
+function fitMatches() {
+  const pinned = matchList.filter((m) => m.number !== null);
+  if (!pinned.length) return;
+  following = false;
+  el('btn-locate').classList.remove('on');
+  const below = sheet.hidden ? 100 : sheet.offsetHeight + 24;
+  map.fitBounds(L.latLngBounds(pinned.map((m) => [m.piece.mid.lat, m.piece.mid.lon])), { paddingTopLeft: [36, 170], paddingBottomRight: [36, below], maxZoom: 13, animate: false });
+}
+
+function clearFilters() {
+  activeFilters = []; filterMiles = 0; filterFrom = null;
+  writeJson('ga-trout-filters', activeFilters); writeJson('ga-trout-filter-miles', 0); writeJson('ga-trout-filter-from', null);
+  applyFilters();
+}
+
+const milesText = (/** @type {number} */ miles) => `${miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi`;
+
+/** The list of matching streams, numbered like their pins. */
+function showMatches() {
+  const shown = matchList.slice(0, 60);
+  const pinned = matchList.filter((m) => m.number !== null).length;
+  const chosen = [...FILTERS.filter((f) => activeFilters.includes(f.id)).map((f) => f.label), ...(filterMiles ? [`within ${filterMiles} mi`] : [])];
+  const content = openSheet(`<h2>${matchList.length} ${matchList.length === 1 ? 'stream matches' : 'streams match'}</h2>
+    <p class="small">${esc(chosen.join(' · '))}</p>
+    ${shown.map((m, i) => `<button type="button" class="card match" data-match="${i}"><span class="match-no${m.number === null ? ' none' : ''}" aria-hidden="true">${m.number ?? ''}</span><span><b>${esc(m.piece.name)}</b><br><span class="small">${esc(m.piece.basin)} basin · ${milesText(m.miles)} ${filterMiles || meMarker ? 'from you' : 'from map centre'}</span></span></button>`).join('')}
+    ${matchList.length ? '' : '<p class="small">Nothing matches right now.</p>'}
+    ${matchList.length > pinned ? `<p class="small">Pins mark the nearest ${pinned}${matchList.length > shown.length ? `; the list shows the nearest ${shown.length}` : ''}. Every matching stream is drawn on the map.</p>` : ''}
+    <div class="row"><button type="button" class="plain" id="fit-matches">Show all on map</button><button type="button" class="plain" id="change-filters">Change filters</button><button type="button" class="plain" id="clear-filters">Clear filters</button></div>`);
+  // A shorter panel, so the pins stay in view above the list.
+  sheet.classList.add('short');
+  content.addEventListener('click', (e) => {
+    const target = /** @type {HTMLElement} */ (e.target);
+    if (target.closest('#fit-matches')) { fitMatches(); return; }
+    if (target.closest('#change-filters')) { showFilters(); return; }
+    if (target.closest('#clear-filters')) { clearFilters(); showFilters(); return; }
+    const row = /** @type {HTMLElement|null} */ (target.closest('button[data-match]'));
+    if (row) jumpToStream(shown[Number(row.dataset.match)].piece.f);
+  });
+}
+el('match-list').addEventListener('click', showMatches);
+el('match-clear').addEventListener('click', clearFilters);
+
 function showFilters() {
-  const at = meMarker ? meMarker.getLatLng() : map.getCenter();
-  const here = filterMiles && filterFrom ? { lat: filterFrom.lat, lng: filterFrom.lon } : at;
-  // One line per stream, nearest piece first.
-  /** @type {Map<string, {f: any, miles: number}>} */
-  const byStream = new Map();
-  for (const f of filtered) {
-    if (!f.properties.Name) continue;
-    const mid = fixedFacts(f).mid;
-    const miles = distanceMiles({ lat: here.lat, lon: here.lng }, mid);
-    const key = `${f.properties.Name}|${f.properties.Basin}`;
-    if (!byStream.has(key) || miles < /** @type {{miles: number}} */ (byStream.get(key)).miles) byStream.set(key, { f, miles });
-  }
-  const list = [...byStream.values()].sort((a, b) => a.miles - b.miles);
-  const shown = list.slice(0, 40);
   const content = openSheet(`<h2>Filter streams</h2>
     <div class="row"><button type="button" class="primary" id="filters-today">Where to fish today</button></div>
-    <p class="small">Streams that pass every ticked filter stay bright; the rest fade.</p>
+    <p class="small">Streams that pass every ticked filter get a numbered pin and a heavier line; the rest leave the map until you clear the filter. Gauges show again once you zoom in.</p>
     ${FILTERS.map((f) => `<label class="check"><input type="checkbox" data-filter="${f.id}" ${activeFilters.includes(f.id) ? 'checked' : ''}>${f.label}</label>`).join('')}
     <h3>Distance</h3>
     <div class="drives">${[0, 25, 50, 100].map((m) => `<button type="button" class="drive ${m === filterMiles ? 'on' : ''}" data-miles="${m}">${m ? `${m} mi` : 'Any'}</button>`).join('')}</div>
     <p class="small">Straight-line miles from ${meMarker ? 'you' : 'the middle of the map'}, measured when you pick. Road miles are longer, often by a third or more in the mountains.</p>
-    ${filtersOn() ? `<div class="row"><button type="button" class="plain" id="clear-filters">Clear filters</button></div>
-      <h3>${list.length} ${list.length === 1 ? 'stream' : 'streams'} match</h3>
-      ${shown.map(({ f, miles }, i) => `<button type="button" class="card" data-match="${i}"><b>${esc(f.properties.Name)}</b><br><span class="small">${esc(f.properties.Basin)} basin · ${miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi ${meMarker ? 'from you' : 'from map centre'}</span></button>`).join('')}
-      ${list.length > shown.length ? `<p class="small">Showing the nearest ${shown.length}.</p>` : ''}
-      ${list.length ? '' : '<p class="small">Nothing matches right now.</p>'}` : ''}
+    ${filtersOn() ? `<h3>${matchList.length} ${matchList.length === 1 ? 'stream matches' : 'streams match'}</h3>
+      <div class="row">${matchList.length ? '<button type="button" class="primary" id="show-matches">See the list</button>' : ''}<button type="button" class="plain" id="clear-filters">Clear filters</button></div>
+      ${matchList.length ? '' : '<p class="small">Nothing matches right now.</p>'}` : ''}
     <p class="notice">Weekends since stocking is a rough guide to fishing pressure, not a count of anglers. Little-known creeks are 15 small streams the research found little written about. Good conditions means the gauge for the stream (on it, or the nearest in the same river basin) reads within its normal range for today, and under 68°F where it reports water temperature. Many small streams have no such gauge and never match. Stocking comes from Georgia DNR's stocked-streams layer${stockedAt ? `, read ${ago(stockedAt)}` : ''}; readings${readingsAt ? ` from ${ago(readingsAt)}` : ' not loaded yet'}.</p>`);
   content.addEventListener('change', (e) => {
     const id = /** @type {import('./filters.js').FilterId|undefined} */ (/** @type {HTMLInputElement} */ (e.target).dataset.filter);
@@ -1217,6 +1278,7 @@ function showFilters() {
     writeJson('ga-trout-filters', activeFilters);
     applyFilters();
     showFilters();
+    fitMatches();
   });
   content.addEventListener('click', (e) => {
     const target = /** @type {HTMLElement} */ (e.target);
@@ -1230,13 +1292,11 @@ function showFilters() {
       writeJson('ga-trout-filter-from', filterFrom);
       applyFilters();
       showFilters();
+      fitMatches();
       return;
     }
-    if (target.closest('#clear-filters')) { activeFilters = []; filterMiles = 0; filterFrom = null; writeJson('ga-trout-filters', activeFilters); writeJson('ga-trout-filter-miles', 0); writeJson('ga-trout-filter-from', null); applyFilters(); showFilters(); return; }
-    const b = /** @type {HTMLElement|null} */ (target.closest('button[data-match]'));
-    const pick = b && shown[Number(b.dataset.match)];
-    if (!pick) return;
-    jumpToStream(pick.f);
+    if (target.closest('#clear-filters')) { clearFilters(); showFilters(); return; }
+    if (target.closest('#show-matches')) { showMatches(); fitMatches(); return; }
   });
 }
 el('btn-filter').addEventListener('click', showFilters);
@@ -1248,7 +1308,9 @@ function jumpToStream(f) {
   el('btn-locate').classList.remove('on');
   map.setView([mid.lat, mid.lon], Math.max(map.getZoom(), 13), { animate: false });
   if (!layerPrefs.streams) { layerPrefs.streams = true; writeJson('ga-trout-layers', layerPrefs); applyLayers(); }
-  selectStream(streamLayers.get(f) ?? null);
+  const line = streamLayers.get(f);
+  if (line && !streamLayer?.hasLayer(line)) streamLayer?.addLayer(line);
+  selectStream(line ?? null);
   showStream(f.properties, mid);
 }
 

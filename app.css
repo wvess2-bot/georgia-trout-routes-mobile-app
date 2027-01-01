@@ -121,3 +121,17 @@ body[data-view="conditions"] .leaflet-tile-pane { filter: grayscale(.75) brightn
 .trend-day { cursor: pointer; outline: none; }
 .trend-day:focus-visible { stroke: var(--forest); stroke-width: 1.5; }
 .trend-read { margin: 6px 0; min-height: 1.4em; }
+
+/* Filtered streams: numbered pins, the bar that opens their list, and the list rows. */
+.match-pin { background: none; border: 0; }
+.match-pin span { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: var(--forest); border: 2.5px solid #fff; box-shadow: 0 1px 5px rgba(0,0,0,.55); color: #fff; font-weight: 700; font-size: 14px; }
+.match-pin b { transform: rotate(45deg); }
+#match-bar { position: fixed; z-index: 800; left: calc(var(--safe-left) + 10px); right: calc(var(--safe-right) + 10px); bottom: calc(var(--safe-bottom) + 34px); display: flex; gap: 8px; max-width: 420px; margin: 0 auto; }
+#match-bar[hidden] { display: none; }
+#match-bar button { min-height: 48px; border: 0; border-radius: 24px; font: inherit; font-weight: 600; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
+#match-list { flex: 1; background: var(--forest); color: #fff; padding: 0 18px; text-align: left; }
+#match-clear { width: 48px; background: #fbfaf6; color: var(--forest); font-size: 24px; line-height: 1; }
+button.card.match { display: flex; align-items: center; gap: 12px; }
+.match-no { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 14px; background: var(--forest); color: #fff; font-weight: 700; font-size: 14px; }
+.match-no.none { background: transparent; border: 1px dashed var(--line); }
+#sheet.short { max-height: 44vh; }

@@ -169,3 +169,11 @@ streams and land still work without signal.
 
 - **Map background** in Layers offers Topo, Satellite and Lidar. Lidar is a grey hillshade drawn tile by tile by the USGS 3DEP elevation service (`src/basemaps.js`); it needs a connection and is not saved for offline use.
 - **Distance** in the Filter panel keeps streams within 25, 50 or 100 straight-line miles of the angler (or the middle of the map), measured when chosen. It is not road distance: that would need a routing service.
+
+## Addition: finding filtered streams (2027-01-01)
+
+- While a filter is on, streams that do not match leave the map and matching streams are drawn heavier.
+- The nearest 20 matching streams (one per stream name and basin, `listMatches` in `src/filters.js`) get a numbered pin at their nearest piece; tapping a pin opens the stream.
+- The map zooms to fit the pinned streams whenever a filter changes and when the list is closed.
+- A bar at the bottom of the map gives the count, opens the numbered list (up to 60 rows, nearest first) and clears the filter.
+- Gauge dots are hidden below zoom 11 while a filter is on, so they do not bury the pins.

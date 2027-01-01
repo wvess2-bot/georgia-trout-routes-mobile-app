@@ -1,5 +1,5 @@
 // Filters: decides which trout streams to pick out on the map.
-import { flowStatus } from './gauges.js';
+import { flowStatus, distanceKm } from './gauges.js';
 
 /** Trout are stressed in water this warm or warmer. */
 const TOO_WARM_F = 68;
@@ -63,4 +63,26 @@ export function matches(chosen, s, maxMiles = 0) {
       default: return true;
     }
   });
+}
+
+/**
+ * The matching streams as a list: one line per named stream (its nearest piece), nearest first.
+ * The first `pins` get a number, which is also the number on their map pin.
+ * @template {{name: string, basin: string, mid: {lat: number, lon: number}}} P
+ * @param {P[]} pieces  every matching stream piece
+ * @param {{lat: number, lon: number}} from
+ * @param {number} [pins]
+ * @returns {{piece: P, miles: number, number: number|null}[]}
+ */
+export function listMatches(pieces, from, pins = 20) {
+  /** @type {Map<string, {piece: P, miles: number}>} */
+  const nearest = new Map();
+  for (const piece of pieces) {
+    if (!piece.name) continue;
+    const miles = distanceKm(from, piece.mid) / 1.609344;
+    const key = `${piece.name}|${piece.basin}`;
+    const best = nearest.get(key);
+    if (!best || miles < best.miles) nearest.set(key, { piece, miles });
+  }
+  return [...nearest.values()].sort((a, b) => a.miles - b.miles).map((m, i) => ({ ...m, number: i < pins ? i + 1 : null }));
 }

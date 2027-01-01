@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { conditions, matches, FILTERS } from '../src/filters.js';
+import { conditions, matches, listMatches, FILTERS } from '../src/filters.js';
 
 // Normal range for the Chattahoochee at Helen on 30 Dec, from USGS: 25th 80.6, median 120, 75th 172 cfs.
 const normals = /** @type {[number, number, number]} */ ([80.6, 120, 172]);
@@ -74,5 +74,26 @@ describe('filtering streams', () => {
   });
   it('names every filter for the screen', () => {
     expect(FILTERS.map((f) => f.id)).toEqual(['stocked7', 'stocked14', 'fresh', 'good', 'quiet', 'notes', 'special', 'dh']);
+  });
+});
+
+describe('listing the streams that match', () => {
+  const helen = { lat: 34.7015, lon: -83.7285 };
+  const pieces = [
+    { name: 'Smith Creek', basin: 'Chattahoochee', mid: { lat: 34.74, lon: -83.72 } },
+    { name: 'Toccoa River', basin: 'Tennessee', mid: { lat: 34.79, lon: -84.24 } },
+    { name: 'Smith Creek', basin: 'Chattahoochee', mid: { lat: 34.71, lon: -83.73 } },
+    { name: 'Smith Creek', basin: 'Savannah', mid: { lat: 34.9, lon: -83.3 } },
+    { name: '', basin: 'Chattahoochee', mid: { lat: 34.7, lon: -83.73 } },
+  ];
+  it('gives one line per named stream, nearest piece first, numbered from 1', () => {
+    const list = listMatches(pieces, helen);
+    expect(list.map((m) => [m.number, m.piece.name, m.piece.basin])).toEqual([[1, 'Smith Creek', 'Chattahoochee'], [2, 'Smith Creek', 'Savannah'], [3, 'Toccoa River', 'Tennessee']]);
+    expect(list[0].piece).toBe(pieces[2]);
+    expect(list[0].miles).toBeLessThan(1);
+    expect(Math.round(list[2].miles)).toBe(30);
+  });
+  it('numbers only as many as get a pin', () => {
+    expect(listMatches(pieces, helen, 2).map((m) => m.number)).toEqual([1, 2, null]);
   });
 });
